@@ -9,6 +9,12 @@ from datetime import datetime
 from pathlib import Path
 
 from tts_provider import GREETING as BOARD_GREETING
+from deepseek_intent import ModelUnavailable, STATUS_MESSAGES
+
+CURRENT_PLACES = {'当前位置','现在的位置','我现在的位置','我的位置','这里','这儿','原地','当前所在位置'}
+CURRENT_QUERY = re.compile(r'^(?:请|帮我|给我)?(?:用|从|由)(?:我)?(?:的)?(当前位置|现在的位置|我的位置|这里|这儿|原地|当前所在位置)')
+WHERE_AM_I = re.compile(r'^(?:小路[，, ]*)?(?:我)?(?:现在|目前)?(?:在|是)(?:哪儿|哪里|哪[个裡里])(?:啊|呀|呢)?[？?。！!]?$')
+
 PROMPT = '我在。你现在在哪里，想去哪儿？'
 DEVICE = 'INMP441'
 WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.]?$')
@@ -131,7 +137,7 @@ class OfflineASR:
             return stream.result.text.strip()
 
 class Dialogue:
-    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None, map_label='Photon / Valhalla', map_city=None, nearby=None):
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None, live_position=None, map_label='Photon / Valhalla', map_city=None, nearby=None):
         self.journey_read=None
         self.journey_alive=None
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
@@ -141,6 +147,7 @@ class Dialogue:
         self.prepare_greeting=prepare_greeting
         self.keyword_metrics=keyword_metrics
         self.map_label,self.map_city,self.nearby=map_label,map_city,nearby
+        self.live_position=live_position
         self.search_provider='高德地图' if map_city else 'Photon'
         self.route_provider='高德地图' if map_city else 'Valhalla'
         self.board_owner=None
@@ -497,7 +504,9 @@ class Dialogue:
         except Exception as ex:
             code=getattr(ex,'code',None)
             safe=code if isinstance(code,str) and re.fullmatch(r'AMAP_[A-Z_]+',code) else None
-            self.emit(d,g,'TOOL_FAILED',tool=name,message='服务未返回可用结果'+(' · '+safe if safe else ''),ms=round((time.monotonic()-t)*1000))
+            msg=STATUS_MESSAGES.get(code) or ('服务未返回可用结果'+(' · '+safe if safe else ''))
+            if name=='定位 · 当前起点' and isinstance(ex,ValueError): msg=str(ex)[:120]
+            self.emit(d,g,'TOOL_FAILED',tool=name,message=msg,ms=round((time.monotonic()-t)*1000))
             raise
 
     def compass_status(self,owner):
@@ -558,6 +567,14 @@ class Dialogue:
                 if result:
                     self.emit(d,g,'JOURNEY_CONTEXT',message=result['text'],evidence=result['evidence'],journey_path=result['journey_path'])
                     return result['text']
+        if WHERE_AM_I.fullmatch(re.sub(r'\s+','',q)):
+            if not self.live_position:
+                return '尚未连接定位。可以在替代屏点「授权手机定位」。'
+            try:
+                self.tool(d,g,'定位 · 当前起点',lambda:self.live_position(owner),lambda _: '已收到近期手机定位')
+            except ValueError as ex:
+                return str(ex)
+            return '手机定位已收到，可以说「从当前位置去某地」。这里暂不播报详细地址。'
         category=nearby_category(q)
         if category:
             with self.mu:
@@ -613,8 +630,18 @@ class Dialogue:
             return self.tool(d,g,'DeepSeek-Flash · 意图提取',lambda:self.model(inp),
                 lambda x:'已读取请求中的地点和方式')
         try:intent=speech_intent(q,model,prev)
+        except ModelUnavailable as ex:
+            return STATUS_MESSAGES[ex.code]
         except Exception:
-            return '模型暂不可用。你可以说：从某地到某地。'
+            return '没有读出起点和目的地。你可以说「从某地到某地」。'
+        explicit_current=bool(CURRENT_QUERY.search(q)) or intent.get('origin') in CURRENT_PLACES
+        if explicit_current:
+            intent['origin']='当前位置'
+        self.emit(d,g,'ROUTE_INTENT',message=' · '.join((
+            '起点：'+(intent.get('origin') or prev.get('origin') or '未指定'),
+            '目的地：'+(intent.get('destination') or prev.get('destination') or '未指定'),
+            '方式：'+{'walk':'步行','drive':'驾车','transit':'公交／地铁','unsupported':'暂不支持'}.get(intent.get('mode') or prev.get('mode'),'默认步行'))))
+
         if intent.get('mode')=='unsupported':return '这个入口暂不支持你指定的出行方式。'
         origin=intent.get('origin') or prev.get('origin')
         dest=intent.get('destination') or prev.get('destination')
@@ -628,6 +655,15 @@ class Dialogue:
             chosen=d.pop("chosen",{})
         out={}
         for k,v in (('origin',origin),('destination',dest)):
+            if k=='origin' and v=='当前位置':
+                if not self.live_position:
+                    return '尚未连接定位。请先说出发地。'
+                try:
+                    out[k]=self.tool(d,g,'定位 · 当前起点',lambda:self.live_position(owner),
+                        lambda _: '已用此次授权的位置作为起点')
+                except ValueError as ex:
+                    return str(ex)
+                continue
             if k in chosen:
                 out[k]=chosen[k]['key']
                 continue

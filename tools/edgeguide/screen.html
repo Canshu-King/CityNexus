@@ -6,17 +6,57 @@
 header,.strap,.summary,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{border-bottom:3px solid var(--fg);padding-bottom:10px}b{font-size:1.12rem}small,.tag{color:var(--sub);font-size:.81rem}.tag{font-weight:750;letter-spacing:.08em;color:var(--mint)}.connection{text-align:right;color:var(--sub);font-size:.82rem}
 .panel{background:var(--panel);border:1px solid var(--edge);border-radius:3px;padding:14px;overflow-wrap:anywhere}.lead{min-height:9rem;border-top:4px solid var(--mint)}.lead h1{font-size:clamp(1.9rem,9vw,3.4rem);line-height:1.15;margin:.3rem 0 .42rem}.lead p,.panel p{margin:0}.desc{color:var(--sub)}.screen-error{color:var(--amber);font-size:.92rem;margin:.5rem 0 0!important}
 h2{font-size:1rem;margin:0 0 .4rem}.summary{justify-content:flex-start;align-items:baseline;gap:10px;flex-wrap:wrap;margin:.12rem 0 .5rem}.summary strong{font-size:clamp(1.35rem,7vw,2.25rem);line-height:1.2}.summary #route-time{color:var(--mint);font-variant-numeric:tabular-nums}ol{margin:6px 0 0;padding-left:1.5rem}li{padding:.38rem .3rem;border-top:1px solid var(--edge)}li[aria-current=true]{background:#E9EFFF;color:var(--mint);font-weight:750}.last-user{color:var(--sub);margin-bottom:.32rem!important}footer{align-items:flex-start;margin-top:auto;flex-wrap:wrap;padding-top:5px;color:var(--sub);font-size:.82rem}a{color:var(--mint)}button{font:inherit;background:#E4472B;color:#141414;font-weight:750;padding:8px 14px;min-height:44px;border:0;border-radius:3px;cursor:pointer;margin-top:10px}button:disabled{opacity:.65}#hw-tip{max-width:30rem}
+.location-actions{display:flex;gap:8px;flex-wrap:wrap}.location-actions button{margin:0;background:transparent;color:var(--mint);border:1px solid var(--edge);font-size:.86rem}.location-status{font-size:.84rem;margin:.3rem 0 .55rem!important}
+#trace summary{cursor:pointer;min-height:44px;padding:.5rem 0;font-weight:750}#trace-status{font-size:.86rem;color:var(--sub)}.trace-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.12rem .55rem;font-size:.87rem}.trace-note{grid-column:1/-1;color:var(--sub)}.trace-badge{color:var(--mint);font-size:.82rem;font-weight:750;font-variant-numeric:tabular-nums}.trace-row[data-state=failed] .trace-badge{color:var(--amber)}
 </style></head><body><main>
 <header><div><b>小路</b><br><small>EDGEGUIDE / 手机替代屏</small></div><div class="connection" id="connection">正在连接<br>等待状态</div></header>
 <section class="panel lead" aria-labelledby="status"><div class="tag" id="stage">设备状态</div><h1 id="status" aria-live="polite">连接中</h1><p class="desc" id="hint">手机显示小路状态；日常用实体按键操作。</p><button id="bind" hidden>连接实体按键</button><p id="error" class="screen-error" role="status" hidden></p></section>
 <section class="panel" id="route" hidden><div class="tag">本轮路线</div><div class="summary"><strong id="destination"></strong><strong id="route-time"></strong></div><p class="desc" id="route-detail"></p><ol id="steps"></ol></section>
 <section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><ol id="choice-list"></ol></section>
 <section class="panel" id="reply" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p></section>
+<details class="panel" id="trace" open><summary>实时执行 <span id="trace-count" class="tag"></span></summary><p id="trace-status" role="status">开始对话后，这里会显示真实调用和结果。</p><ol id="trace-list"></ol></details>
+<section class="panel" aria-labelledby="location-title"><h2 id="location-title">出发定位</h2><p class="desc location-status" id="location-status" role="status">未授权。本次定位只用于当前位置路线或附近查询。</p><div class="location-actions"><button id="locate">授权手机定位</button><button id="clear-location" hidden>撤销定位</button></div></section>
 <footer><span id="hw-tip">K1 长按唤醒 · EC11 只用按压，不用旋转</span><a href="/edgeguide-wallet/dialog">调试 / 手动备用</a></footer>
 </main><script>
 const E=id=>document.getElementById(id), root='/edgeguide-wallet/';
 let seq=0, session='', polling=false, binding=false, armed=false, stage='ready', live=false, pinConfirm=false;
-let choices=[],selected=-1;
+let choices=[],selected=-1, trace=[], locationUntil=0, locationBusy=false, locationGeneration=0, traceTurn=-1;
+function resetTrace(){trace=[];E('trace-count').textContent='';E('trace-list').replaceChildren();E('trace-status').textContent='等待本轮执行记录。';}
+function addTrace(x){
+ const isTool=['TOOL_STARTED','TOOL_COMPLETED','TOOL_FAILED'].includes(x.kind);
+ if(!isTool&&!['ROUTE_INTENT','TRANSCRIBING','LOCATION_BROWSER'].includes(x.kind))return;
+ const name=isTool?x.tool:({ROUTE_INTENT:'路线请求',TRANSCRIBING:'语音转写',LOCATION_BROWSER:'手机定位'}[x.kind]);
+ if(!name)return;
+ const state=x.kind==='TOOL_FAILED'||x.failed?'failed':x.kind==='TOOL_STARTED'||x.kind==='TRANSCRIBING'?'active':'done';
+ const row={name,state,note:x.message||'',ms:x.ms};
+ const matching=isTool&&state!=='active'?trace.findLastIndex(item=>item.name===name&&item.state==='active'):-1;
+ if(matching>=0)trace[matching]=row;else trace.push(row);
+ if(trace.length>12)trace.shift();
+ E('trace-count').textContent=trace.length+' 项';
+ E('trace-status').textContent=name+' · '+(state==='active'?'进行中':state==='failed'?'未成功':'已返回');
+ E('trace-list').replaceChildren(...trace.map(step=>{
+  const li=document.createElement('li'), label=document.createElement('strong'), badge=document.createElement('span'), note=document.createElement('span');
+  li.className='trace-row';li.dataset.state=step.state;label.textContent=step.name;badge.className='trace-badge';note.className='trace-note';
+  badge.textContent=step.state==='active'?'进行中':step.state==='failed'?'未成功':'已返回';if(Number.isFinite(step.ms))badge.textContent+=' / '+step.ms+' ms';
+  note.textContent=step.note;li.append(label,badge,note);return li;
+ }));
+}
+function setLocation(message){E('location-status').textContent=message;E('clear-location').hidden=!locationUntil;}
+function expireLocation(){if(locationUntil&&Date.now()>=locationUntil){locationUntil=0;setLocation('定位已过期。按需重新授权。');}}
+E('locate').onclick=()=>{
+ if(locationBusy)return;
+ if(!window.isSecureContext||!navigator.geolocation){setLocation('这个入口不支持定位。请使用小路的本机或手机 USB 安全入口。');return;}
+ const request=++locationGeneration;
+ locationBusy=true;E('locate').disabled=true;setLocation('正在获取手机定位…');
+ function finish(message,failed=false){if(request!==locationGeneration)return;locationBusy=false;E('locate').disabled=false;setLocation(message);addTrace({kind:'LOCATION_BROWSER',message,failed});}
+ navigator.geolocation.getCurrentPosition(async ({coords})=>{
+  if(request!==locationGeneration)return;
+  if(!Number.isFinite(coords.accuracy)||coords.accuracy>300){finish('定位精度不足，建议到开阔处重试。',true);return;}
+  try{await api('position',{lat:coords.latitude,lon:coords.longitude});if(request!==locationGeneration)return;locationUntil=Date.now()+120000;finish('定位可用，120 秒内可说「从当前位置去……」。');}
+  catch(x){finish(x.message,true);}
+ },e=>finish(e.code===1?'定位权限未开启，可继续说出发地。':'未拿到手机定位，可以重试或说出发地。',true),{enableHighAccuracy:true,maximumAge:0,timeout:10000});
+};
+E('clear-location').onclick=async()=>{if(locationBusy)return;try{await api('position-clear',{});++locationGeneration;locationUntil=0;setLocation('已撤销。不再使用之前的定位。');}catch(x){setLocation(x.message);}};
 function error(message){E('error').textContent=message||'';E('error').hidden=!message;}
 function setStage(next){
  stage=next;
@@ -31,7 +71,8 @@ function clean(){
 function list(id,rows){E(id).replaceChildren(...rows.map((s,i)=>{const n=document.createElement('li');n.textContent=s;if(id==='choice-list'&&i===selected)n.setAttribute('aria-current','true');return n;}));}
 function event(x){
  const kind=x.kind;
- if(kind==='WAKE'){clean();setStage('wake');}
+ if(Number.isInteger(x.turn)&&x.turn>traceTurn){traceTurn=x.turn;resetTrace();}
+ if(kind==='WAKE'){clean();resetTrace();setStage('wake');}
  else if(kind==='TASK_NEEDS_DECISION'&&Array.isArray(x.options)){choices=x.options.slice(0,5);selected=0;E('choices').hidden=false;E('choice-hint').textContent=x.message;list('choice-list',choices);setStage('pick');}
  else if(kind==='CHOICE_FOCUS'){if(choices.length&&Number.isInteger(x.index)&&x.index>=0&&x.index<choices.length){selected=x.index;list('choice-list',choices);setStage('pick');}}
  else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){choices=[];E('choices').hidden=true;setStage('working');}
@@ -52,6 +93,7 @@ function event(x){
    list('steps',kind==='NEARBY_RESULTS'&&Array.isArray(x.places)?x.places.slice(0,3).map(p=>[p.name,p.locality].filter(Boolean).join(' · ')):[]);
    E('route').hidden=false;
  }
+ addTrace(x);
 }
 async function api(path,body){
  const opts={cache:'no-store',signal:AbortSignal.timeout(5000)};
@@ -62,8 +104,8 @@ async function poll(){
  if(polling)return;polling=true;
  try{
   const d=await api('dialog-events?after='+seq);
-  if(session&&session!==d.id){clean();setStage('ready');}
-  const rebooted=d.seq<seq;seq=rebooted?0:d.seq;session=d.id;
+  if(session&&session!==d.id){clean();resetTrace();traceTurn=-1;locationUntil=0;setLocation('会话已变更，需要时重新授权定位。');setStage('ready');}
+  const rebooted=d.seq<seq||(session&&session!==d.id);seq=rebooted?0:d.seq;session=d.id;expireLocation();
   armed=Boolean(d.armed);live=true;pinConfirm=Boolean(d.ec11_available);
   E('connection').textContent=armed?'实体按键已连接':'屏幕已连接 · 按键未绑定';
   E('bind').hidden=armed;E('bind').disabled=binding;
@@ -72,7 +114,7 @@ async function poll(){
   else if(!d.active&&stage==='ready'&&armed)setStage('ready');
   for(const x of d.events)event(x);
  }catch{
-  if(live){clean();live=false;}E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
+  if(live){clean();resetTrace();live=false;}E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
  }finally{polling=false;setTimeout(poll,dayDelay());}
 }
 const dayDelay=()=>document.hidden?1400:400;

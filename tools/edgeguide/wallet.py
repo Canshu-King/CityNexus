@@ -5,7 +5,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import httpx
-from deepseek_intent import parse_intent
+from deepseek_intent import parse_intent, ModelUnavailable, STATUS_MESSAGES
 from app.integrations.discovery.photon import PhotonGeocoder
 from app.integrations.mobility.valhalla_http import ValhallaHTTPMobilityProvider
 from amap_wallet import AmapWallet, MapUnavailable, checked_pair
@@ -62,6 +62,7 @@ def position(body,owner):
     lat,lon=checked_pair(body.get('lat'),body.get('lon'))
     with lock:
         prune(places);prune(positions)
+        clear_position(owner)
         key=secrets.token_urlsafe(12)
         info={'name':'手机或电脑定位','provider':'浏览器定位','crs':'WGS84','location':{'latitude':lat,'longitude':lon}}
         expiry=time.monotonic()+POSITION_TTL
@@ -75,6 +76,16 @@ def clear_position(owner):
         for key,(_,bound,info) in tuple(places.items()):
             if bound==owner and info.get('provider')=='浏览器定位':places.pop(key,None)
     return {'ok':True}
+
+def live_position_key(owner):
+    with lock:
+        prune(places);prune(positions)
+        saved=positions.get(owner)
+        if saved:
+            for key,(_,bound,info) in places.items():
+                if bound==owner and info is saved[2]:
+                    return key
+    raise ValueError('还没有有效定位。请在替代屏点「授权手机定位」，或直接说出发地点。')
 
 def nearby(query,owner):
     if not amap:raise ValueError('附近查询需要启用高德地图')
@@ -226,7 +237,7 @@ def setup_dialogue():
         keyword_metrics=(lambda:device.last_keyword_metrics) if device else None,
         map_label='高德地图' if amap else 'Photon / Valhalla',
         map_city=amap.city if amap else None,
-        nearby=nearby if amap else None,
+        nearby=nearby if amap else None,live_position=live_position_key,
         default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
     if device:device.start(d.wake_from_device,button_callback=d.display_button)
     return d
@@ -417,6 +428,9 @@ class H(BaseHTTPRequestHandler):
                 out=voice(b,owner)
             else:out={'key':position(b,owner)} if f=='position' else route(b,owner) if f=='route' else push(b,owner,self.headers.get('X-EdgeGuide-Key',''))
             self.answer(200,out)
+        except ModelUnavailable as ex:
+            return self.answer(429 if ex.code in ('MODEL_BUSY','MODEL_RATE_LIMITED') else 503,
+                               {'error':STATUS_MESSAGES[ex.code],'code':ex.code,'provider':'DeepSeek-Flash'})
         except MapUnavailable as ex:
             self.answer(503,{'error':str(ex),'code':ex.code,'provider':'高德地图'})
         except ValueError as ex:
