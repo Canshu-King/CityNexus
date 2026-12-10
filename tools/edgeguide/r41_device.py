@@ -20,6 +20,8 @@ class DeviceIO:
         self.capabilities=None
         self.last_keyword_metrics=None
         self.last_gnss=(0.0,"offline")
+        self.last_keys=(0.0,False,False)
+        self.last_pic=(0.0,False,'PIC_WAIT',0)
         self.lock=threading.RLock()
         self.io_turn=threading.Lock()
         self.s=None
@@ -50,6 +52,10 @@ class DeviceIO:
         self.lines.reset()
         self.capabilities=None
         self.last_gnss=(0.0,"offline")
+        self.last_keys=(0.0,False,False)
+        self.last_pic=(0.0,False,'PIC_WAIT',0)
+        self.pending_buttons=[]
+        self.pending_wake=False
         self.next_retry=time.monotonic()+1
 
     def line(self):
@@ -66,14 +72,24 @@ class DeviceIO:
             if state in ('fixed','acquiring','no_data','uart_error'):
                 self.last_gnss=(time.monotonic(),state)
             return '',None
-        if p.get('type')=='event'  and (p.get('source'),p.get('action')) in (('pic','WAKE'),('ec11','PRESS')):
+        if p.get('type')=='key_state':
+            self.last_keys=(time.monotonic(),p.get('ready') is True,p.get('matrix') is True)
+            return '',None
+        if p.get('type')=='status' and type(p.get('pic_online')) is bool:
+            mode=p.get('mode')
+            if mode in ('PIC_WAIT','RESYNC_REQUIRED','DEPART_NOW','JOURNEY'):
+                self.last_pic=(time.monotonic(),p['pic_online'],mode,1 if p.get('alarm')==1 else 0)
+        from terminal_control import KEY_ACTIONS
+        pair=(p.get('source'),p.get('action'))
+        if p.get('type')=='event' and (pair in (('pic','WAKE'),('ec11','PRESS')) or
+                (pair[0]=='pic' and isinstance(pair[1],str) and pair[1] in KEY_ACTIONS)):
             key=p.get('id')
             if isinstance(key,str) and 1<=len(key)<=80 and key not in self.wake_ids:
                 self.wake_ids=(self.wake_ids+[key])[-32:]
-                if p['source']=='pic':
+                if pair==('pic','WAKE'):
                     self.pending_wake=True
                 else:
-                    self.pending_buttons=(self.pending_buttons+[('ec11','PRESS')])[-8:]
+                    self.pending_buttons=(self.pending_buttons+[pair])[-16:]
             return '',None
         return text,p
 
@@ -119,6 +135,14 @@ class DeviceIO:
                 if p.get('ok') is False:raise RuntimeError(str(p.get('code','设备拒绝')))
                 return p
         raise RuntimeError('设备未响应 '+t)
+
+    def terminal_state(self):
+        now=time.monotonic()
+        t,keys,matrix=self.last_keys
+        pt,online,mode,alarm=self.last_pic
+        fresh=now-t<=5 and keys
+        return {'keys':fresh,'matrix':fresh and matrix,'pic_online':now-pt<=5 and online,
+                'pic_mode':mode if now-pt<=5 and online else 'PIC_WAIT','alarm':alarm if now-pt<=5 and online else 0}
 
     def gnss_state(self):
         seen,state=self.last_gnss
