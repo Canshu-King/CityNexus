@@ -24,7 +24,7 @@ def announcement(plan):
     mode = '步行' if plan['mode'] == 'walk' else '驾车'
     return f"去{dest}，{mode}约{int(plan['time_min'])}分钟。"
 
-def synthesize(text):
+def synthesize_windows(text):
     with tempfile.TemporaryDirectory(prefix="edgeguide-voice-") as d:
         wav = Path(d)/'route.wav'
         child_env = {**os.environ, 'EG_TEXT': text, 'EG_WAV': str(wav)}
@@ -48,6 +48,16 @@ try {
             n=w.getnframes()
             if not 0<n<=64000: raise RuntimeError('播报超过 8 秒，请缩短地点名称')
             return w.readframes(n)
+
+def synthesize_with_info(text):
+    from tts_provider import synthesize as render
+    return render(text,synthesize_windows)
+
+
+def synthesize(text):
+    # Preserve existing callers and board wire format.
+    return synthesize_with_info(text).data
+
 
 def playback(data,port,began=None,valid=lambda:True,device=None):
     h=2166136261
@@ -86,7 +96,8 @@ def speak(plan,port):
     if not LOCK.acquire(blocking=False):raise ValueError('已有播报在进行')
     try:
         phrase=announcement(plan)
-        return {'text':phrase, **playback(synthesize(phrase),port)}
+        clip=synthesize_with_info(phrase)
+        return {'text':phrase, 'tts':clip.info(), **playback(clip.data,port)}
     except serial.SerialException as ex:
         raise RuntimeError('板子未连接或串口正在被占用') from ex
     finally:LOCK.release()

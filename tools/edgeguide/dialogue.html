@@ -55,6 +55,7 @@ async function poll(){
    const kind=x.kind;
    if(kind.startsWith('TOOL_'))add(E('tools'),x.tool+' / '+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
    else if(kind==='USER_TRANSCRIPT'||kind==='ASSISTANT_TEXT')add(E('subtitles'),(kind==='USER_TRANSCRIPT'?'你 / '+x.source:'EdgeGuide')+'：'+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
+   else if(kind==='TTS_ENGINE')add(E('tools'),'语音 · '+x.engine+' / '+x.voice+(x.fallback?'（已回退至本地语音）':'')+' · '+x.synthesis_ms+'ms 合成 · '+x.sample_rate+'Hz');
    else if(kind==='WAKE_CACHE')add(E('tools'),x.message);
    else if(kind==='WAKE_TIMING')add(E('tools'),'待机至录音就绪 '+x.wait_capture_ms+'ms（含等待声音） · 回传 '+x.download_ms+'ms · 识别 '+x.asr_ms+'ms · '+x.bytes+' B / '+x.chunks+' 块');
    else if(kind==='JOURNEY_CONTEXT'){add(E('tools'),'真实行程快照 / '+x.evidence.snapshot_at);E('route').textContent=x.message;}
