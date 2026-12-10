@@ -146,7 +146,7 @@ def refresh(dialogue,owner,d,key,current):
                 except Exception:
                     dialogue.emit(d,g,"COMPASS_STATE",heading=None,calibrated=False)
             if dialogue.valid(d,g):
-                with dialogue.mu:notice(dialogue,d,key,"已读取"+PAGE_NAMES[current])
+                with dialogue.mu:notice(dialogue,d,key,"读取结束，状态见"+PAGE_NAMES[current]+"页")
         finally:dialogue.finish(d,g,typed=True)
     threading.Thread(target=read,daemon=True).start()
     return True
