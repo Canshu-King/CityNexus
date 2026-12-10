@@ -1,4 +1,4 @@
-param(
+﻿param(
  [string]$CityNexusHome='D:\moodle\CityNexus',
  [string]$SerialPort='COM6',
  [ValidateSet(115200,230400,460800,921600)][int]$UsbBaud,
@@ -6,6 +6,8 @@ param(
  [ValidateRange(1,65535)][int]$JourneyBackendPort,
  [string]$IdfPython,
  [string]$SpeechModel,
+ [ValidateSet('amap','global')][string]$MapProvider,
+ [string]$AmapCity,
  [switch]$DeviceFirmware,
  [switch]$NewPic,
  [switch]$Quiet,
@@ -19,9 +21,21 @@ $py=Join-Path $CityNexusHome '.venv\Scripts\python.exe'
 if(!(Test-Path -LiteralPath $py)){throw 'CityNexus Python environment not found.'}
 if($SerialPort -notmatch '^COM[0-9]+$'){throw 'Invalid serial port.'}
 $url='http://127.0.0.1:8769/edgeguide-wallet/dialog'
+if($MapProvider){$env:EDGEGUIDE_MAP_PROVIDER=$MapProvider}
+if($AmapCity){$env:EDGEGUIDE_AMAP_CITY=$AmapCity}
+if($env:EDGEGUIDE_MAP_PROVIDER -eq 'amap' -and !$env:EDGEGUIDE_AMAP_CITY){throw 'Specify AmapCity for AMap mode.'}
+if($env:EDGEGUIDE_MAP_PROVIDER -eq 'amap' -and !$env:CITYNEXUS_AMAP_WEB_KEY -and !$env:AMAP_WEB_KEY){
+ $env:CITYNEXUS_AMAP_WEB_KEY=[Environment]::GetEnvironmentVariable('CITYNEXUS_AMAP_WEB_KEY','User')
+ if(!$env:CITYNEXUS_AMAP_WEB_KEY){$env:AMAP_WEB_KEY=[Environment]::GetEnvironmentVariable('AMAP_WEB_KEY','User')}
+}
+
 if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyContinue){
  $p=Invoke-WebRequest $url -TimeoutSec 3
  if($p.Content -notmatch 'id="subtitles"'){throw 'Port 8769 is occupied by another app.'}
+ if($env:EDGEGUIDE_MAP_PROVIDER){
+  try{$map=Invoke-RestMethod 'http://127.0.0.1:8769/edgeguide-wallet/map-info' -TimeoutSec 3}catch{throw 'Existing wallet does not expose map configuration; stop the verified old process before restarting.'}
+  if($map.mode -ne $env:EDGEGUIDE_MAP_PROVIDER -or ($map.mode -eq 'amap' -and $map.city -ne $env:EDGEGUIDE_AMAP_CITY)){throw 'Running wallet uses different map settings; stop the verified old process and restart.'}
+ }
  if(!$NoBrowser){Start-Process $url}
  $url; return
 }

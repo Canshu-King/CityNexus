@@ -15,7 +15,7 @@ WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.
 WORD_SOURCE = '电脑唤醒词 · 小路'
 BOARD_WORD_SOURCE = '板载唤醒词 · 小路'
 FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
-EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?:步行|开车|驾车|走路)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
+EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?P<travel_mode>步行|开车|驾车|走路|坐公交|乘公交|坐地铁|乘地铁|公交|地铁|骑车|坐火车|乘高铁)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
 STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
 ETA = re.compile(r'^(?:还要|需要|得走|步行|还有)?(?:多久|多少分钟|多长时间)[？?。]?$')
 DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还是向右')
@@ -40,12 +40,27 @@ def exact_place(label, hit):
     return False
 
 
+def nearby_category(query):
+    # Explicit nearby questions only; no automatic lookup on incidental mention.
+    q=query.strip(' ，,。？?！!').removeprefix('小路').strip(' ，,')
+    if not re.match(r'^(?:我想找|帮我找|查一下|看看|找)?(?:我)?(?:这|这里|周围|附近|周边)',q):
+        return None
+    if not any(word in q for word in ('附近','周边','周围')):return None
+    for pattern,category in (
+        ('好玩|景点|游玩|旅游|公园','景点'),('吃饭|好吃|美食|餐厅|饭店','餐厅'),
+        ('咖啡|咖啡厅','咖啡店'),('厕所|卫生间','公共厕所'),
+        ('地铁站','地铁站'),('公交站','公交站'),('酒店|住宿','酒店')):
+        if re.search(pattern,q):return category
+    return None
+
+
 def speech_intent(query, model, previous):
     q=query.strip(' ，,。？?！!')
     m=EXPLICIT.search(q)
     if m:
-        return {'origin':clean_place(m[1]),'destination':clean_place(m[2]),
-                'mode':'drive' if re.search('开车|驾车',q) else 'walk'}
+        raw_mode=m.group('travel_mode') or q[:m.start()]
+        mode='unsupported' if re.search('骑车|火车|高铁',raw_mode) else 'transit' if re.search('公交|地铁',raw_mode) else 'drive' if re.search('开车|驾车',raw_mode) else 'walk'
+        return {'origin':clean_place(m[1]),'destination':clean_place(m[3]),'mode':mode}
     m=FOLLOW.fullmatch(q)
     if m and previous.get('origin'):
         return {'origin':None,'destination':clean_place(m[1]),'mode':previous.get('mode','walk')}
@@ -116,7 +131,7 @@ class OfflineASR:
             return stream.result.text.strip()
 
 class Dialogue:
-    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None):
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None, map_label='Photon / Valhalla', map_city=None, nearby=None):
         self.journey_read=None
         self.journey_alive=None
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
@@ -125,6 +140,9 @@ class Dialogue:
         self.board_keyword,self.board_keyword_ready=board_keyword,board_keyword_ready
         self.prepare_greeting=prepare_greeting
         self.keyword_metrics=keyword_metrics
+        self.map_label,self.map_city,self.nearby=map_label,map_city,nearby
+        self.search_provider='高德地图' if map_city else 'Photon'
+        self.route_provider='高德地图' if map_city else 'Valhalla'
         self.board_owner=None
         self.default_muted=default_muted
         self.mu=threading.RLock()
@@ -433,8 +451,10 @@ class Dialogue:
             if not self.valid(d,g):raise RuntimeError('cancelled')
             self.emit(d,g,'TOOL_COMPLETED',tool=name,message=summary(result),ms=round((time.monotonic()-t)*1000))
             return result
-        except Exception:
-            self.emit(d,g,'TOOL_FAILED',tool=name,message='服务未返回可用结果',ms=round((time.monotonic()-t)*1000))
+        except Exception as ex:
+            code=getattr(ex,'code',None)
+            safe=code if isinstance(code,str) and re.fullmatch(r'AMAP_[A-Z_]+',code) else None
+            self.emit(d,g,'TOOL_FAILED',tool=name,message='服务未返回可用结果'+(' · '+safe if safe else ''),ms=round((time.monotonic()-t)*1000))
             raise
 
     def compass_status(self,owner):
@@ -495,6 +515,25 @@ class Dialogue:
                 if result:
                     self.emit(d,g,'JOURNEY_CONTEXT',message=result['text'],evidence=result['evidence'],journey_path=result['journey_path'])
                     return result['text']
+        category=nearby_category(q)
+        if category:
+            with self.mu:
+                if not self.valid(d,g):return None
+                if d.get('pending'):
+                    d['pending']=None
+                    d.pop('chosen',None)
+                    self.emit(d,g,'PLACE_CHOICES_CLEARED',message='开始新的附近查询')
+            if not self.nearby:return '附近地点查询需要开启高德地图。'
+            try:
+                hits=self.tool(d,g,'高德地图 · 附近地点',lambda:self.nearby(category,owner),lambda h:f'返回 {len(h)} 个地点')
+            except ValueError as ex:
+                return str(ex)[:80]
+            if not hits:return '附近暂未找到匹配的地点。'
+            options=hits[:3]
+            self.emit(d,g,'NEARBY_RESULTS',provider='高德地图',query=category,
+                places=[{k:h.get(k) for k in ('name','area','locality','opening_hours_text')} for h in options],
+                message='基于已授权的近期定位')
+            return '附近找到了'+'、'.join(h['name'][:15] for h in options)+'。详细地址在屏幕上。'
         if DEVICE_DIRECTION.search(q):
             if not self.compass:return '罗盘还没接入这个会话，不能给出朝向。'
             c=self.tool(d,g,'QMC5883P',lambda:self.compass_status(owner),
@@ -533,7 +572,7 @@ class Dialogue:
         try:intent=speech_intent(q,model,prev)
         except Exception:
             return '模型暂不可用。你可以说：从某地到某地。'
-        if intent.get('mode')=='unsupported':return '这个入口只支持步行和驾车。'
+        if intent.get('mode')=='unsupported':return '这个入口暂不支持你指定的出行方式。'
         origin=intent.get('origin') or prev.get('origin')
         dest=intent.get('destination') or prev.get('destination')
         if not origin or not dest:
@@ -541,6 +580,7 @@ class Dialogue:
                 if self.valid(d,g):d['previous']={**prev,'origin':origin,'destination':dest}
             return '请再告诉我'+('从哪里出发。' if not origin else '目的地在哪里。')
         mode=intent.get('mode') or prev.get('mode') or 'walk'
+        if mode=='transit' and not self.map_city:return '公交和地铁路线需要开启高德地图。'
         with self.mu:
             chosen=d.pop("chosen",{})
         out={}
@@ -548,10 +588,14 @@ class Dialogue:
             if k in chosen:
                 out[k]=chosen[k]['key']
                 continue
-            hits=self.tool(d,g,'Photon · '+('起点' if k=='origin' else '目的地'),
-                lambda:self.lookup(v,owner),lambda h:f'返回 {len(h)} 个地点')
+            try:
+                hits=self.tool(d,g,self.search_provider+' · '+('起点' if k=='origin' else '目的地'),
+                    lambda:self.lookup(v,owner),lambda h:f'返回 {len(h)} 个地点')
+            except ValueError as ex:
+                if self.map_city:return str(ex)[:80]
+                raise
             matched=[h for h in hits if exact_place(v,h)]
-            if not matched and ' ' not in v and len(v)>=4:
+            if not self.map_city and not matched and ' ' not in v and len(v)>=4:
                 alternative=v[:2]+' '+v[2:]
                 extra=self.tool(d,g,'Photon · 地名复查',lambda:self.lookup(alternative,owner),
                     lambda h:f'返回 {len(h)} 个地点')
@@ -569,15 +613,20 @@ class Dialogue:
                 return '请在屏幕查看地点，可以直接说第几个。' if options else '没找到这个地点，请说完整地名。'
             chosen[k]=matched[0]
             out[k]=matched[0]['key']
-        p=self.tool(d,g,'Valhalla · 路线计算',lambda:self.plan({**out,'mode':mode},owner),
-            lambda x:'找到 %d 分钟的路线' % x['time_min'])
+        try:
+            p=self.tool(d,g,self.route_provider+' · 路线计算',lambda:self.plan({**out,'mode':mode},owner),
+                lambda x:'找到 %d 分钟的路线' % x['time_min'])
+        except ValueError as ex:
+            if self.map_city:return str(ex)[:80]
+            raise
         with self.mu:
             if not self.valid(d,g):return None
             d['previous']={'origin':origin,'destination':p['destination'],'mode':mode,
                 'time_min':p['time_min']}
         self.emit(d,g,'ROUTE',destination=p['destination'],minutes=p['time_min'],meters=p['meters'],
+            provider=p.get('provider') or self.map_label,steps=p.get('steps',[])[:20],
             message='实时地图 · 临时路线，不改原行程')
-        return '去%s，%s约%d分钟。' % (p['destination'][:20],'步行' if mode=='walk' else '驾车',p['time_min'])
+        return '去%s，%s约%d分钟。' % (p['destination'][:20],{'walk':'步行','drive':'驾车','transit':'公共交通'}[mode],p['time_min'])
 
     def run(self,owner,d,g,source,samples,query):
         try:

@@ -21,7 +21,7 @@ def announcement(plan):
         from datetime import datetime
         due = datetime.fromisoformat(plan['leave_at'])
         return f"去{dest}，最晚{due.hour}点{due.minute:02d}分出发。"
-    mode = '步行' if plan['mode'] == 'walk' else '驾车'
+    mode = {'walk':'步行','drive':'驾车','transit':'公共交通'}[plan['mode']]
     return f"去{dest}，{mode}约{int(plan['time_min'])}分钟。"
 
 def synthesize_windows(text):

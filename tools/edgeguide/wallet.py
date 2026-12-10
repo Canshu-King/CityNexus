@@ -8,6 +8,7 @@ import httpx
 from deepseek_intent import parse_intent
 from app.integrations.discovery.photon import PhotonGeocoder
 from app.integrations.mobility.valhalla_http import ValhallaHTTPMobilityProvider
+from amap_wallet import AmapWallet, MapUnavailable, checked_pair
 folder=Path(__file__).resolve().parent
 ap=argparse.ArgumentParser()
 ap.add_argument('--port',type=int,default=8767)
@@ -15,16 +16,27 @@ ap.add_argument('--gateway-port',type=int,default=8766)
 ap.add_argument('--voice-port')
 a=ap.parse_args()
 root='/edgeguide-wallet/'
+map_provider=os.environ.get('EDGEGUIDE_MAP_PROVIDER','global').strip().lower()
+if map_provider not in ('amap','global'):
+    raise ValueError('EDGEGUIDE_MAP_PROVIDER must be amap or global')
+amap=AmapWallet(os.environ.get('EDGEGUIDE_AMAP_CITY','')) if map_provider=='amap' else None
+def map_info():
+    return {'provider':'高德地图' if amap else 'Photon / Valhalla',
+            'mode':map_provider,'city':amap.city if amap else None,
+            'configured':amap.configured() if amap else True,
+            'transit':bool(amap),'nearby':bool(amap)}
 page=(folder/'wallet.html').read_bytes().replace(b'__VOICE_VISIBILITY__', b'' if a.voice_port else b' hidden')
 lock=threading.RLock()
-places={};plans={}
+places={};plans={};positions={}
 TTL=600
+POSITION_TTL=120
 def prune(table):
     now=time.monotonic()
     for k,(expiry,_,_) in tuple(table.items()):
         if expiry<=now:del table[k]
     while len(table)>=1500:del table[next(iter(table))]
 async def search(term):
+    if amap:return await asyncio.to_thread(amap.search,term)
     async def normalize(request):
         request.url=httpx.URL(str(request.url).replace('+','%20'))
     async with httpx.AsyncClient(timeout=9,headers={'User-Agent':'EdgeGuide CityNexus Prototype/1.0'},event_hooks={'request':[normalize]}) as c:
@@ -35,16 +47,47 @@ def remember(values,owner):
         prune(places)
         hits=[]
         for v in values:
-            key=secrets.token_urlsafe(8); raw=(v.raw or {}).get('properties',{})
-            info={'name':v.name,'city':v.city or raw.get('county') or raw.get('state') or '','country':v.country or '','crs':'WGS84','location':{'latitude':v.latitude,'longitude':v.longitude}}
-            places[key]=(time.monotonic()+TTL,owner,info);hits.append({'key':key,'name':info['name'],'area':' · '.join(filter(None,[info['city'],info['country']]))})
+            key=secrets.token_urlsafe(8)
+            if isinstance(v,dict):info=dict(v)
+            else:
+                raw=(v.raw or {}).get('properties',{})
+                info={'name':v.name,'city':v.city or raw.get('county') or raw.get('state') or '','country':v.country or '','provider':'Photon','crs':'WGS84','location':{'latitude':v.latitude,'longitude':v.longitude}}
+            places[key]=(time.monotonic()+TTL,owner,info)
+            hits.append({'key':key,'name':info['name'],
+                         'area':' · '.join(filter(None,[info.get('city'),info.get('district'),info.get('country')])),
+                         'locality':info.get('address',''),'provider':info.get('provider'),
+                         'opening_hours_text':info.get('opening_hours_text','')})
         return hits
 def position(body,owner):
-    lat=float(body['lat']);lon=float(body['lon'])
-    if not -90<=lat<=90 or not -180<=lon<=180:raise ValueError('定位超出范围')
+    lat,lon=checked_pair(body.get('lat'),body.get('lon'))
     with lock:
-        prune(places);key=secrets.token_urlsafe(12);places[key]=(time.monotonic()+TTL,owner,{'name':'手机或电脑定位','crs':'WGS84','location':{'latitude':lat,'longitude':lon}})
+        prune(places);prune(positions)
+        key=secrets.token_urlsafe(12)
+        info={'name':'手机或电脑定位','provider':'浏览器定位','crs':'WGS84','location':{'latitude':lat,'longitude':lon}}
+        expiry=time.monotonic()+POSITION_TTL
+        places[key]=(expiry,owner,info)
+        positions[owner]=(expiry,owner,info)
         return key
+
+def clear_position(owner):
+    with lock:
+        positions.pop(owner,None)
+        for key,(_,bound,info) in tuple(places.items()):
+            if bound==owner and info.get('provider')=='浏览器定位':places.pop(key,None)
+    return {'ok':True}
+
+def nearby(query,owner):
+    if not amap:raise ValueError('附近查询需要启用高德地图')
+    with lock:
+        prune(positions)
+        saved=positions.get(owner)
+        center=saved[2] if saved and saved[1]==owner else None
+    if center is None:raise ValueError('请先在本机票夹授权一次有效定位（120秒内）')
+    found=amap.nearby(center,query)
+    with lock:
+        prune(positions)
+        if positions.get(owner) is not saved:raise ValueError('定位已撤销、更新或过期，请重新查询')
+        return remember(found,owner)
 def route(body,owner):
     k1,k2=body.get('origin'),body.get('destination')
     with lock:
@@ -53,22 +96,29 @@ def route(body,owner):
         x,y=(item[2] if item and item[1]==owner else None for item in (x,y))
     if not x or not y or k1==k2:raise ValueError('请分别确认起点和目的地')
     mode=body.get('mode','walk')
-    if mode not in ('walk','drive'):raise ValueError('不支持的出行方式')
-    with httpx.Client(timeout=12) as c:
-        v=ValhallaHTTPMobilityProvider(client=c,base_url='https://valhalla1.openstreetmap.de',place_lookup={k1:x,k2:y}.__getitem__,costing='pedestrian' if mode=='walk' else 'auto',timeout_s=12)
-        found=v.estimate(k1,k2)
-    if found.duration_min<=0:raise ValueError('路程过短或地图没有有效用时，请核对地点')
-    now=datetime.now(ZoneInfo('Asia/Shanghai'))
     target=str(body.get('arrive_by','')).strip()
-    deadline=datetime.fromisoformat(target).replace(tzinfo=now.tzinfo) if target else None
-    leave=(deadline-timedelta(minutes=found.duration_min)) if deadline else now
+    if mode=='transit' and target:raise ValueError('公交路线目前仅支持当前时刻的估算，请清空指定抵达时间')
+    if amap:
+        measurement=amap.route(x,y,mode)
+    else:
+        if mode not in ('walk','drive'):raise ValueError('当前地图仅支持步行和驾车')
+        with httpx.Client(timeout=12) as c:
+            v=ValhallaHTTPMobilityProvider(client=c,base_url='https://valhalla1.openstreetmap.de',place_lookup={k1:x,k2:y}.__getitem__,costing='pedestrian' if mode=='walk' else 'auto',timeout_s=12)
+            found=v.estimate(k1,k2)
+        if found.duration_min<=0:raise ValueError('路程过短或地图没有有效用时，请核对地点')
+        measurement={'time_min':found.duration_min,'meters':found.distance_m,'provider':'Photon / Valhalla','steps':[]}
+        for leg in found.raw.get('trip',{}).get('legs',[]):
+            for m in leg.get('maneuvers',[]):
+                if isinstance(m.get('instruction'),str):measurement['steps'].append(m['instruction'])
+    now=datetime.now(ZoneInfo('Asia/Shanghai'))
+    deadline=datetime.fromisoformat(target) if target else None
+    if deadline is not None:
+        deadline=deadline.replace(tzinfo=now.tzinfo) if deadline.tzinfo is None else deadline.astimezone(now.tzinfo)
+    leave=(deadline-timedelta(minutes=measurement['time_min'])) if deadline else now
     if deadline and leave < now:raise ValueError("按当前耗时已来不及到达，请调整抵达时间")
-    arrival=deadline or now+timedelta(minutes=found.duration_min)
-    result={'origin':x['name'],'destination':y['name'],'time_min':found.duration_min,'meters':found.distance_m,'mode':mode,
-            'leave_at':leave.isoformat(),'arrival_at':arrival.isoformat(),'has_deadline':bool(deadline),'provider':'Photon / Valhalla','steps':[]}
-    for leg in found.raw.get('trip',{}).get('legs',[]):
-        for m in leg.get('maneuvers',[]):
-            if isinstance(m.get('instruction'),str): result['steps'].append(m['instruction'])
+    arrival=deadline or now+timedelta(minutes=measurement['time_min'])
+    result={**measurement,'origin':x['name'],'destination':y['name'],'mode':mode,
+            'leave_at':leave.isoformat(),'arrival_at':arrival.isoformat(),'has_deadline':bool(deadline)}
     key=secrets.token_urlsafe(12)
     with lock:
         prune(plans)
@@ -174,6 +224,9 @@ def setup_dialogue():
         board_keyword_ready=device.keyword_ready if device else None,
         prepare_greeting=prepare_greeting if device else None,
         keyword_metrics=(lambda:device.last_keyword_metrics) if device else None,
+        map_label='高德地图' if amap else 'Photon / Valhalla',
+        map_city=amap.city if amap else None,
+        nearby=nearby if amap else None,
         default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
     if device:device.start(d.wake_from_device)
     return d
@@ -280,6 +333,7 @@ class H(BaseHTTPRequestHandler):
             b['expires']=time.monotonic()+voice_lease_seconds
             return self.answer(200,{'bound':True})
     def do_GET(self):
+        if self.path==root+'map-info':return self.answer(200,map_info())
         if dialogue and self.path==root+'dialog':
             if not self.voice_host_allowed():return self.answer(403,{'error':'仅本机可访问'})
             owner=self.owner()
@@ -335,7 +389,7 @@ class H(BaseHTTPRequestHandler):
             except ValueError as ex:return self.answer(422,{'error':str(ex)[:120]})
             except Exception:return self.answer(503,{'error':'语音会话当前不可用'})
 
-        if f not in ('search','position','route','push','intent','voice') or self.headers.get('X-EdgeGuide')!='1' or self.headers.get('Transfer-Encoding'):self.send_error(404);return
+        if f not in ('search','position','position-clear','nearby','route','push','intent','voice') or self.headers.get('X-EdgeGuide')!='1' or self.headers.get('Transfer-Encoding'):self.send_error(404);return
         try:
             owner=self.owner()
             if not owner:return self.answer(403,{'error':'请重新打开票夹入口'})
@@ -343,18 +397,28 @@ class H(BaseHTTPRequestHandler):
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<4096:raise ValueError('请求大小无效')
             b=json.loads(self.rfile.read(n))
+            if not isinstance(b,dict):raise ValueError('请求格式无效')
+            if f in ('position','position-clear','nearby'):
+                if self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':
+                    return self.answer(403,{'error':'定位仅允许本机票夹明确授权'})
             if f=='search':
                 q=str(b.get('query','')).strip()
                 if not 2<=len(q)<=100:raise ValueError('请填写地区和地点名称')
-                out={'places':remember(asyncio.run(search(q)),owner)}
+                out={'places':remember(asyncio.run(search(q)),owner),'map':map_info()}
+            elif f=='position-clear':out=clear_position(owner)
+            elif f=='nearby':out={'places':nearby(b.get('query'),owner),'map':map_info()}
             elif f=='intent':out=parse_intent(b)
             elif f=='voice':
                 if self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':return self.answer(403,{'error':'请从本机票夹发起播报'})
                 out=voice(b,owner)
             else:out={'key':position(b,owner)} if f=='position' else route(b,owner) if f=='route' else push(b,owner,self.headers.get('X-EdgeGuide-Key',''))
             self.answer(200,out)
-        except Exception as ex:
-            self.answer(422 if isinstance(ex,ValueError) else 503,{'error':str(ex)[:180]})
+        except MapUnavailable as ex:
+            self.answer(503,{'error':str(ex),'code':ex.code,'provider':'高德地图'})
+        except ValueError as ex:
+            self.answer(422,{'error':str(ex)[:180]})
+        except Exception:
+            self.answer(503,{'error':'地图或设备服务暂不可用'})
 with ThreadingHTTPServer(('127.0.0.1',a.port),H) as h:
     print(f'http://127.0.0.1:{a.port}{root}',flush=True)
     h.serve_forever()

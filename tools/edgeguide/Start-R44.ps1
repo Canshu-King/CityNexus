@@ -12,6 +12,8 @@
  [string]$SpeechModel,
  [string]$JourneyOrigin='http://127.0.0.1:5173',
  [int]$JourneyBackendPort=8000,
+ [ValidateSet('global','amap')][string]$MapProvider='global',
+ [string]$AmapCity,
  [string]$ReplacePreviousWallet,
  [switch]$NoBrowser
 )
@@ -23,6 +25,11 @@ $TtsPython=(Resolve-Path -LiteralPath $TtsPython).Path
 $ModelDir=(Resolve-Path -LiteralPath $ModelDir).Path
 $state=Join-Path $env:LOCALAPPDATA 'CityNexus-EdgeGuide-R44'
 $url='http://127.0.0.1:8769/edgeguide-wallet/dialog'
+$mapArgs=@{MapProvider=$MapProvider}
+if($MapProvider -eq 'amap'){
+ if(!$AmapCity){throw 'An explicit AMap city is required.'}
+ $mapArgs.AmapCity=$AmapCity
+}
 if(!(Test-Path -LiteralPath "$ModelDir\config.json")){throw 'Local CustomVoice configuration missing.'}
 if(!(Test-Path -LiteralPath "$CityNexusHome\.venv\Scripts\python.exe")){throw 'CityNexus host environment missing.'}
 $old=$null
@@ -33,6 +40,10 @@ if($link){
  if($qwenLink -and $p.CommandLine -and $p.CommandLine.Contains($wallet)){
     $qp=Get-CimInstance Win32_Process -Filter "ProcessId=$($qwenLink.OwningProcess)"
     if($qp.CommandLine -and $qp.CommandLine.Contains($qwen) -and (Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 3).StatusCode -eq 200){
+        $map=Invoke-RestMethod 'http://127.0.0.1:8769/edgeguide-wallet/map-info' -TimeoutSec 3
+        if($map.mode -ne $MapProvider -or ($MapProvider -eq 'amap' -and $map.city -ne $AmapCity)){
+            throw 'Running wallet uses different map settings; restart the verified service.'
+        }
         if(!$NoBrowser){Start-Process $url};$url;return
     }
  }
@@ -83,7 +94,7 @@ try {
    Stop-Process -Id $old
    Start-Sleep -Milliseconds 400
  }
- & "$PSScriptRoot\Start-R41.ps1" -CityNexusHome $CityNexusHome -SerialPort $SerialPort -UsbBaud $UsbBaud -JourneyOrigin $JourneyOrigin -JourneyBackendPort $JourneyBackendPort -IdfPython $IdfPython -SpeechModel $SpeechModel -DeviceFirmware -NewPic -NoBrowser
+ & "$PSScriptRoot\Start-R41.ps1" -CityNexusHome $CityNexusHome -SerialPort $SerialPort -UsbBaud $UsbBaud -JourneyOrigin $JourneyOrigin -JourneyBackendPort $JourneyBackendPort -IdfPython $IdfPython -SpeechModel $SpeechModel -DeviceFirmware -NewPic -NoBrowser @mapArgs
  $success=$true
  if(!$NoBrowser){Start-Process $url}
 } finally {

@@ -1,14 +1,14 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>EdgeGuide / 语音票夹</title>
 <style>*,*::before,*::after{box-sizing:border-box}body{margin:0;background:#F4F1E9;color:#141414;font:16px/1.55 "Microsoft YaHei",sans-serif}main{max-width:760px;margin:auto;padding:24px}header{border-bottom:4px solid #141414;padding-bottom:12px}h1{font-size:clamp(44px,10vw,82px);line-height:1;margin:12px 0;letter-spacing:-.06em}h2{margin:0 0 10px}a,.blue{color:#1F4FD8}section{border-bottom:2px dashed #C9C4B6;padding:16px;background:#FFFDF7;margin-top:14px}button,input{font:inherit;min-height:44px;padding:8px 10px;border:2px solid #141414;color:inherit;background:#FFFDF7}button{cursor:pointer;font-weight:700}button:disabled{opacity:.45;cursor:default}.primary{background:#E4472B}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.k{font:700 13px ui-monospace,monospace;letter-spacing:.08em}.muted{color:#4E4C47;font-size:14px}.line{overflow-wrap:anywhere;border-top:1px solid #C9C4B6;padding:8px 0}.log{max-height:35vh;overflow:auto}input{width:100%}p{margin:.45em 0}@media(max-width:480px){main{padding:15px}.grid{gap:6px}button{padding:7px;font-size:14px}}button:active:not(:disabled){transform:scale(.98)}@media(prefers-reduced-motion:reduce){button:active{transform:none}}</style>
-<main><header><div class="k blue">C I T Y N E X U S &nbsp;/&nbsp; E D G E G U I D E</div><h1>语音票夹</h1><p>临时路线 / 不改原行程</p><a href="/edgeguide-wallet/">返回路线票夹</a></header>
+<main><header><div class="k blue">C I T Y N E X U S &nbsp;/&nbsp; E D G E G U I D E</div><h1>语音票夹</h1><p>临时路线 / 不改原行程</p><p id="map-info" role="status">正在确认地图来源…</p><a href="/edgeguide-wallet/">返回路线票夹</a></header>
 <section><div class="k blue">01 / 会话</div><h2 id="state" aria-live="polite">连接中</h2><p id="issue" role="alert"></p>
 <div class="grid"><button id="arm">绑定实体按键</button><button id="begin" class="primary">手动开始（备用）</button><button id="device-mic" disabled>用板载麦克风听一轮</button><button id="mic" disabled>用本机麦克风录音</button><button id="audio-mode" disabled>实体喇叭：关闭</button><button id="stop" disabled>结束对话</button></div>
 <div class="grid"><button id="board-keyword" disabled>开启板载唤醒 · 小路</button><button id="keyword" disabled>开启电脑麦克风唤醒</button><p id="keyword-state" role="status">未开启。开启后对电脑麦克风说「你好小路」。</p></div>
 <div class="grid" id="journey-link" hidden><button id="journey-bind">授权语音读取当前行程</button><p id="journey-status" role="status">仅在本机、只读，离开本页即撤销。</p></div>
 <label for="query">文字输入</label><input id="query" maxlength="100" placeholder="从某地到某地" autocomplete="off">
 <button id="send" disabled>发送</button><p class="muted">离线分轮转写，只显示最终字幕。未使用麦克风时不会录音。</p></section>
-<section><div class="k blue">02 / 字幕与路线</div><div id="subtitles" class="log" aria-live="polite"></div><p id="route"></p><div id="choices" class="grid"></div></section>
+<section><div class="k blue">02 / 字幕与路线</div><div id="subtitles" class="log" aria-live="polite"></div><p id="route"></p><div id="choices" class="grid"></div><div id="nearby-results" class="log"></div><div class="grid"><button id="locate" disabled>授权一次定位</button><button id="clear-locate" disabled>清除定位</button></div><p id="location-state" class="muted">附近查询需明确授权。定位保存在本机内存，有效120秒；查询时坐标将发送给高德。不会自动开启定位。</p></section>
 <section><div class="k blue">03 / 工具实况</div><p class="muted">只显示实际调用、耗时及失败。不展示模型的私有思考。</p><div id="tools" class="log"></div></section><section><div class="k blue">04 / 朝向</div><h2>电子罗盘</h2><p id="heading" role="status">未读取。未校准时不显示导航箭头。</p><button id="read-heading">读取当前朝向</button><button id="calibrate">水平旋转校准</button></section></main>
 <script>
 const E=id=>document.getElementById(id), root=location.pathname.replace(/dialog$/,'dialog-');
@@ -28,6 +28,40 @@ async function api(name,data,options={}){
  if(!r.ok)throw Error(x.error||'会话服务不可用');
  return x;
 }
+async function mapCall(name,data){
+ const o={cache:'no-store'};
+ if(data!==undefined)Object.assign(o,{method:'POST',headers:{'Content-Type':'application/json','X-EdgeGuide':'1'},body:JSON.stringify(data)});
+ const r=await fetch(name,o),x=await r.json();
+ if(!r.ok)throw Error(x.error||'地图暂不可用');
+ return x;
+}
+let locating=0;
+async function readMapInfo(){
+ try{
+  const x=await mapCall('map-info');
+  E('map-info').textContent='地图：'+x.provider+(x.city?' · 查询城市 '+x.city:'')+(x.configured?'（查询配置）':'（未配置密钥）');
+  E('locate').disabled=!x.nearby;E('clear-locate').disabled=!x.nearby;
+ }catch{E('map-info').textContent='地图配置状态未知';}
+}
+readMapInfo();
+E('locate').onclick=()=>{
+ const g=++locating;
+ if(!navigator.geolocation||!window.isSecureContext){E('location-state').textContent='定位不可用，请使用支持定位的本机票夹。';return;}
+ E('location-state').textContent='正在获取本次定位…';
+ navigator.geolocation.getCurrentPosition(async p=>{
+  if(g!==locating)return;
+  try{
+   await mapCall('position',{lat:p.coords.latitude,lon:p.coords.longitude});
+   if(g!==locating)return;
+   E('location-state').textContent='本次定位已授权120秒。可以问小路：附近有什么好玩的？';
+  }catch(x){if(g===locating)E('location-state').textContent=x.message;}
+ },()=>{if(g===locating)E('location-state').textContent='定位未获授权或失败，无法查询附近。';},{timeout:9000,maximumAge:0});
+};
+E('clear-locate').onclick=async()=>{
+ ++locating;
+ try{await mapCall('position-clear',{});E('location-state').textContent='已撤销本次定位，之后的附近查询需重新授权。';E('nearby-results').replaceChildren();}
+ catch(x){E('location-state').textContent=x.message;}
+};
 function add(target,text){
  const el=document.createElement('div');el.className='line';el.textContent=text;
  target.prepend(el);while(target.children.length>24)target.lastElementChild.remove();
@@ -45,7 +79,7 @@ async function poll(){
  try{
   if(journeyToken&&Date.now()>journeyRenew){await api('renew-journey',{});journeyRenew=Date.now()+8000;}
   const d=await api('events?after='+seq);
-  if(id && id!==d.id){E('tools').replaceChildren();E('subtitles').replaceChildren();E('route').textContent='';}
+  if(id && id!==d.id){E('tools').replaceChildren();E('subtitles').replaceChildren();E('route').textContent='';E('nearby-results').replaceChildren();}
   id=d.id;seq=d.seq;active=d.active;busy=d.busy;
   boardWake=Boolean(d.board_keyword);
   E('board-keyword').disabled=!boardWake&&(active||busy);
@@ -58,8 +92,9 @@ async function poll(){
    else if(kind==='TTS_ENGINE')add(E('tools'),'语音 · '+x.engine+' / '+x.voice+(x.fallback?'（已回退至本地语音）':'')+' · '+x.synthesis_ms+'ms 合成 · '+x.sample_rate+'Hz');
    else if(kind==='WAKE_CACHE')add(E('tools'),x.message);
    else if(kind==='WAKE_TIMING')add(E('tools'),'待机至录音就绪 '+x.wait_capture_ms+'ms（含等待声音） · 回传 '+x.download_ms+'ms · 识别 '+x.asr_ms+'ms · '+x.bytes+' B / '+x.chunks+' 块');
-   else if(kind==='JOURNEY_CONTEXT'){add(E('tools'),'真实行程快照 / '+x.evidence.snapshot_at);E('route').textContent=x.message;}
-   else if(kind==='ROUTE')E('route').textContent=x.destination+' · '+x.minutes+' 分钟'+(x.meters?' · '+x.meters+' 米':'');
+   else if(kind==='JOURNEY_CONTEXT'){add(E('tools'),'真实行程快照 / '+x.evidence.snapshot_at);E('route').textContent=x.message;E('nearby-results').replaceChildren();}
+   else if(kind==='ROUTE'){E('route').textContent=(x.provider||'地图')+' · '+x.destination+' · '+x.minutes+' 分钟'+(x.meters?' · '+x.meters+' 米':'');E('nearby-results').replaceChildren();for(const s of (x.steps||[]).slice().reverse())add(E('nearby-results'),s);}
+   else if(kind==='NEARBY_RESULTS'){E('nearby-results').replaceChildren();E('route').textContent=x.provider+' · 附近 '+x.query;for(const p of x.places.slice().reverse())add(E('nearby-results'),[p.name,p.area,p.locality,p.opening_hours_text?'高德营业信息：'+p.opening_hours_text:''].filter(Boolean).join('｜'));}
    else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){E('choices').replaceChildren();add(E('tools'),x.message);}
    else if(kind==='TASK_NEEDS_DECISION'){
     add(E('tools'),x.message);
