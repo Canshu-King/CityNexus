@@ -334,7 +334,10 @@ class Dialogue:
                     if not self.valid(d,g):return False
                     return self.emit(d,g,'SPEAKING',message='板端开始播放',progress=progress)
                 completed=self.speak(text,started,lambda:self.valid(d,g))
-                if completed:self.emit(d,g,'SPOKEN',message='板端确认播放完成',progress=progress)
+                if completed:
+                    if isinstance(completed,dict) and completed.get('tts'):
+                        self.emit(d,g,'TTS_ENGINE',message='本轮实际播报音色',**completed['tts'])
+                    self.emit(d,g,'SPOKEN',message='板端确认播放完成',progress=progress)
             except Exception:
                 self.emit(d,g,'AUDIO_UNAVAILABLE',message='实体播报未确认，保留字幕')
 
