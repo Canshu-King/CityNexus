@@ -52,12 +52,48 @@ def retry_delay(header, step):
                 pass
     return 2 ** (step + 1)
 
-def request_model(query):
+def _consume_reasoning(response, on_reasoning, deadline):
+    parts=[]
+    used=0
+    pending=""
+    last_sent=time.monotonic()
+    done=False
+    for line in response.iter_lines():
+        now=time.monotonic()
+        if now>deadline:raise ModelUnavailable("DeepSeek stream exceeded the time budget.")
+        if not line.startswith("data:"):continue
+        payload=line[5:].strip()
+        if payload=="[DONE]":break
+        if len(payload)>64_000:raise ModelFormat("DeepSeek stream record exceeded the size limit.")
+        choices=json.loads(payload).get("choices")
+        if not choices:continue
+        d=choices[0].get("delta",{})
+        if choices[0].get("finish_reason") is not None:done=True
+        part=d.get("reasoning_content")
+        if isinstance(part,str) and used<12_000:
+            part=re.sub(r"[^\S \r\n\t]|[\x00-\x08\x0b\x0c\x0e-\x1f]", "", part)[:12_000-used]
+            used+=len(part)
+            pending+=part
+            if pending and (len(pending)>=320 or now-last_sent>.22):
+                on_reasoning(pending)
+                last_sent=now
+                pending=""
+        token=d.get("content")
+        if isinstance(token,str):parts.append(token)
+    if pending:on_reasoning(pending)
+    if not used:on_reasoning(None)
+    if not done and not parts:raise ModelFormat("DeepSeek stream returned no answer.")
+    return "".join(parts)
+
+def request_model(query, *, on_reasoning=None):
     global cooldown_until
     deadline = time.monotonic() + 35
+    thinking=on_reasoning is not None
     payload = {"model": MODEL, "messages": [
         {"role": "system", "content": PROMPT}, {"role": "user", "content": query}
-    ], "max_tokens": 384, "stream": False, "thinking": {"type": "disabled"}}
+    ], "max_tokens": 1024 if thinking else 384, "stream": thinking,
+        "thinking": {"type": "enabled" if thinking else "disabled"}}
+    if thinking:payload["reasoning_effort"]="low"
     with httpx.Client(trust_env=False, follow_redirects=False) as client:
         for step in range(3):
             wait = max(0.0, cooldown_until - time.monotonic())
@@ -65,15 +101,23 @@ def request_model(query):
                 raise RateLimited("DeepSeek rate limited; retry in %d seconds." % math.ceil(wait))
             if wait:
                 time.sleep(wait)
-            budget = max(.1, min(18, deadline - time.monotonic()))
-            response = client.post(URL, json=payload, timeout=httpx.Timeout(budget, connect=min(2, budget)))
-            if response.status_code != 429:
-                response.raise_for_status()
-                return response
-            cooldown_until = time.monotonic() + retry_delay(response.headers.get("Retry-After"), step)
+            budget = max(.1, min(24 if thinking else 18, deadline - time.monotonic()))
+            with client.stream("POST",URL,json=payload,timeout=httpx.Timeout(budget,connect=min(2,budget))) as response:
+                if response.status_code != 429:
+                    response.raise_for_status()
+                    if thinking and "text/event-stream" in response.headers.get("content-type",""):
+                        return _consume_reasoning(response,on_reasoning,deadline)
+                    response.read()
+                    if thinking:
+                        message=response.json()["choices"][0]["message"]
+                        raw=message.get("reasoning_content")
+                        on_reasoning(raw[:12_000] if isinstance(raw,str) and raw else None)
+                        return message.get("content")
+                    return response
+                cooldown_until = time.monotonic() + retry_delay(response.headers.get("Retry-After"), step)
         raise RateLimited("DeepSeek rate limited; retry in %d seconds." % math.ceil(max(0, cooldown_until-time.monotonic())))
 
-def parse_intent(body):
+def parse_intent(body, *, on_reasoning=None):
     query = body.get("query")
     if not isinstance(query, str) or not 2 <= len(query.strip()) <= 100:
         raise ValueError("Enter a trip request of 2 to 100 characters.")
@@ -81,8 +125,8 @@ def parse_intent(body):
     if not slots.acquire(blocking=False):
         raise ModelBusy("DeepSeek is processing another request.")
     try:
-        response = request_model(query)
-        raw = response.json()["choices"][0]["message"]["content"].strip()
+        response = request_model(query,on_reasoning=on_reasoning) if on_reasoning else request_model(query)
+        raw = (response if on_reasoning else response.json()["choices"][0]["message"]["content"]).strip()
         if raw.startswith("```") and raw.endswith("```"):
             raw = raw.split("\n", 1)[1][:-3].strip()
         result = json.loads(raw)

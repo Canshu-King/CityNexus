@@ -1,4 +1,5 @@
 import time
+import threading
 import unittest
 from unittest.mock import Mock
 from dialogue import Dialogue
@@ -81,6 +82,47 @@ class CurrentOriginTests(unittest.TestCase):
         answer=self.d.solve('phone',self.s,0,'帮我规划一个好玩的路线')
         self.assertIn('有响应',answer)
         self.assertNotIn('internal',answer)
+
+
+class TypedConversationTests(unittest.TestCase):
+    def test_typed_turn_is_quiet_and_opens_session(self):
+        finished=threading.Event()
+        speaker=Mock()
+        d=Dialogue(lookup=None,plan=None,model=None,speak=speaker,stt=None)
+        orig=d.finish
+        def on_finish(*a,**kw):
+            orig(*a,**kw)
+            finished.set()
+        d.finish=on_finish
+        d.solve=Mock(return_value="文字结果")
+        d.chat_preference("screen",{"mode":"transit","reasoning":True})
+        d.chat_submit("screen",{"text":"去天津站"})
+        self.assertTrue(finished.wait(2))
+        state=d.state("screen",0)
+        self.assertTrue(state["active"])
+        self.assertEqual(state["events"][-1]["kind"],"CHAT_READY")
+        self.assertIn("文字结果",[e["message"] for e in state["events"]])
+        self.assertEqual(d.sessions["screen"]["preferred_mode"],"transit")
+        speaker.assert_not_called()
+        d.chat_clear("screen")
+        self.assertFalse(d.state("screen",0)["active"])
+        self.assertFalse(d.state("screen",0)["events"])
+        self.assertEqual(d.sessions["screen"]["previous"],{})
+        self.assertIsNone(d.sessions["screen"]["preferred_mode"])
+
+    def test_original_model_reasoning_only_when_opted_in(self):
+        emitted="由接口返回的内容"
+        def model(inp, *, on_reasoning=None):
+            if on_reasoning:on_reasoning(emitted)
+            return {"origin":None,"destination":"博物馆","mode":"walk"}
+        d=Dialogue(lookup=None,plan=None,model=model,speak=None,stt=None)
+        for show in (False, True):
+            owner=str(show)
+            d.chat_preference(owner,{"mode":None,"reasoning":show})
+            session=d.session(owner)
+            session["active"]=True
+            d.solve(owner,session,0,"我要找个博物馆")
+            self.assertEqual(show,any(e.get("message")==emitted for e in session["events"]))
 
 if __name__=="__main__":
     unittest.main()

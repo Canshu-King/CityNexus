@@ -19,6 +19,8 @@ PROMPT = '我在。你现在在哪里，想去哪儿？'
 DEVICE = 'INMP441'
 WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.]?$')
 WORD_SOURCE = '电脑唤醒词 · 小路'
+CHAT_SOURCE = '屏幕打字'
+TRAVEL_MODES = ('walk','drive','transit')
 BOARD_WORD_SOURCE = '板载唤醒词 · 小路'
 FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
 EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?P<travel_mode>步行|开车|驾车|走路|坐公交|乘公交|坐地铁|乘地铁|公交|地铁|骑车|坐火车|乘高铁)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
@@ -65,7 +67,7 @@ def speech_intent(query, model, previous):
     m=EXPLICIT.search(q)
     if m:
         raw_mode=m.group('travel_mode') or q[:m.start()]
-        mode='unsupported' if re.search('骑车|火车|高铁',raw_mode) else 'transit' if re.search('公交|地铁',raw_mode) else 'drive' if re.search('开车|驾车',raw_mode) else 'walk'
+        mode='unsupported' if re.search('骑车|火车|高铁',raw_mode) else 'transit' if re.search('公交|地铁',raw_mode) else 'drive' if re.search('开车|驾车',raw_mode) else 'walk' if re.search('步行|走路',raw_mode) or '走到' in q else None
         return {'origin':clean_place(m[1]),'destination':clean_place(m[3]),'mode':mode}
     m=FOLLOW.fullmatch(q)
     if m and previous.get('origin'):
@@ -352,7 +354,7 @@ class Dialogue:
         with self.mu:
             return g==d['generation'] and d['active'] and (not d.get('private_lease') or bool(self.journey_alive and self.journey_alive(d['private_lease'])))
 
-    def start(self,owner,source='网页（手动替代）'):
+    def start(self,owner,source='网页（手动替代）',*,greet=True):
         with self.mu:
             d=self.session(owner)
             if d['busy'] or d['active']:raise ValueError('当前对话仍在进行，请先结束')
@@ -360,14 +362,14 @@ class Dialogue:
             d['events'].clear()
             d['generation']+=1
             d['active']=True
-            d['busy']=True
+            d['busy']=greet
             d['previous']={}
             d['pending']=None
             d.pop('chosen',None)
             d['turn']=0
             g=d['generation']
             self.emit(d,g,'WAKE',source=source,message='已唤醒')
-        threading.Thread(target=self.greeting,args=(owner,d,g,source),daemon=True).start()
+        if greet:threading.Thread(target=self.greeting,args=(owner,d,g,source),daemon=True).start()
 
     def stop(self,owner):
         with self.mu:
@@ -379,7 +381,7 @@ class Dialogue:
             d.pop('queued_screen_press',None)
             self.emit(d,d['generation'],'IDLE',message='对话结束')
 
-    def finish(self,d,g):
+    def finish(self,d,g,*,typed=False):
         with self.mu:
             d['busy']=False
             if self.valid(d,g):
@@ -388,7 +390,7 @@ class Dialogue:
                 if queued and pending and queued['decision']==pending['decision'] and self.sessions.get(self.arm_owner) is d:
                     self.select(self.arm_owner,queued)
                     return
-                self.emit(d,g,'LISTENING',message='可继续下一轮')
+                self.emit(d,g,'CHAT_READY' if typed else 'LISTENING',message='可继续下一轮')
 
     def audio_mode(self,owner,body):
         if not self.speak:raise ValueError("未配置喇叭播放")
@@ -399,7 +401,7 @@ class Dialogue:
 
     def audio(self,d,g,text,*,progress=False):
         if not self.valid(d,g):return
-        self.emit(d,g,'ASSISTANT_TEXT',message=text)
+        self.emit(d,g,'ASSISTANT_TEXT',message=text,progress=progress)
         if self.speak and not d["muted"]:
             try:
                 def started():
@@ -464,6 +466,35 @@ class Dialogue:
             g=d['generation']
         threading.Thread(target=self.run,args=(owner,d,g,'地点确认',None,pending['query']),daemon=True).start()
 
+
+    def chat_preference(self,owner,body):
+        mode=body.get('mode')
+        if mode is not None and mode not in TRAVEL_MODES:raise ValueError('不支持该出行偏好')
+        show_reasoning=body.get('reasoning',False)
+        if type(show_reasoning) is not bool:raise ValueError('思考显示设置无效')
+        with self.mu:self.session(owner).update(preferred_mode=mode,show_reasoning=show_reasoning)
+
+    def chat_clear(self,owner):
+        with self.mu:
+            d=self.session(owner)
+            self.stop(owner)
+            d['events'].clear()
+            d.update(id=secrets.token_hex(8),previous={},pending=None,preferred_mode=None,show_reasoning=False,turn=0)
+            d.pop('chosen',None)
+
+    def chat_submit(self,owner,body):
+        query=body.get('text')
+        if not isinstance(query,str) or not 2<=len(query.strip())<=100:
+            raise ValueError('请输入 2 到 100 个字')
+        with self.mu:
+            d=self.session(owner)
+            if d['busy']:raise ValueError('小路还在处理本轮，等一下再发')
+            if not d['active']:self.start(owner,CHAT_SOURCE,greet=False)
+            d['chosen']={}
+            d['busy']=True
+            d['turn']+=1
+            g=d['generation']
+        threading.Thread(target=self.run,args=(owner,d,g,CHAT_SOURCE,None,query.strip()),daemon=True).start()
 
     def submit(self,owner,body):
         source=body.get('source')
@@ -628,7 +659,12 @@ class Dialogue:
                 d['pending']=None
                 self.emit(d,g,'PLACE_CHOICES_CLEARED',message='正在按新的说法查找')
         def model(inp):
-            return self.tool(d,g,'DeepSeek-Flash · 意图提取',lambda:self.model(inp),
+            def chunk(text):
+                if not self.valid(d,g):raise RuntimeError('cancelled')
+                if text:self.emit(d,g,'MODEL_REASONING',message=text,provider='DeepSeek-Flash')
+                else:self.emit(d,g,'MODEL_REASONING_EMPTY',provider='DeepSeek-Flash')
+            call=(lambda:self.model(inp,on_reasoning=chunk)) if d.get('show_reasoning') else (lambda:self.model(inp))
+            return self.tool(d,g,'DeepSeek-Flash · 意图提取',call,
                 lambda x:'已读取请求中的地点和方式')
         try:intent=speech_intent(q,model,prev)
         except ModelUnavailable as ex:
@@ -638,10 +674,11 @@ class Dialogue:
         explicit_current=bool(CURRENT_QUERY.search(q)) or intent.get('origin') in CURRENT_PLACES
         if explicit_current:
             intent['origin']='当前位置'
+        selected_mode=intent.get('mode') or prev.get('mode') or d.get('preferred_mode') or 'walk'
         self.emit(d,g,'ROUTE_INTENT',message=' · '.join((
             '起点：'+(intent.get('origin') or prev.get('origin') or '未指定'),
             '目的地：'+(intent.get('destination') or prev.get('destination') or '未指定'),
-            '方式：'+{'walk':'步行','drive':'驾车','transit':'公交／地铁','unsupported':'暂不支持'}.get(intent.get('mode') or prev.get('mode'),'默认步行'))))
+            '方式：'+{'walk':'步行','drive':'驾车','transit':'公交／地铁','unsupported':'暂不支持'}.get(selected_mode,'步行'))))
 
         if intent.get('mode')=='unsupported':return '这个入口暂不支持你指定的出行方式。'
         origin=intent.get('origin') or prev.get('origin')
@@ -650,7 +687,7 @@ class Dialogue:
             with self.mu:
                 if self.valid(d,g):d['previous']={**prev,'origin':origin,'destination':dest}
             return '请再告诉我'+('从哪里出发。' if not origin else '目的地在哪里。')
-        mode=intent.get('mode') or prev.get('mode') or 'walk'
+        mode=selected_mode
         if mode=='transit' and not self.map_city:return '公交和地铁路线需要开启高德地图。'
         with self.mu:
             chosen=d.pop("chosen",{})
@@ -741,8 +778,10 @@ class Dialogue:
                 if status:
                     status.cancel()
                     status.join()
-            if result:self.audio(d,g,result)
+            if result:
+                if source==CHAT_SOURCE:self.emit(d,g,'ASSISTANT_TEXT',message=result,final=True)
+                else:self.audio(d,g,result)
             return bool(result) and (source==DEVICE or not d['pending'])
         except Exception:
             self.emit(d,g,'ERROR',message='本轮没有得到可用结果，可换个说法或重试')
-        finally:self.finish(d,g)
+        finally:self.finish(d,g,typed=source==CHAT_SOURCE)
