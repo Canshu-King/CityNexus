@@ -23,6 +23,7 @@ amap=AmapWallet(os.environ.get('EDGEGUIDE_AMAP_CITY','')) if map_provider=='amap
 def map_info():
     return {'provider':'高德地图' if amap else 'Photon / Valhalla',
             'mode':map_provider,'city':amap.city if amap else None,
+            'configured':amap.configured() if amap else True,
             'transit':bool(amap),'nearby':bool(amap)}
 page=(folder/'wallet.html').read_bytes().replace(b'__VOICE_VISIBILITY__', b'' if a.voice_port else b' hidden')
 lock=threading.RLock()
@@ -82,7 +83,11 @@ def nearby(query,owner):
         saved=positions.get(owner)
         center=saved[2] if saved and saved[1]==owner else None
     if center is None:raise ValueError('请先在本机票夹授权一次有效定位（120秒内）')
-    return remember(amap.nearby(center,query),owner)
+    found=amap.nearby(center,query)
+    with lock:
+        prune(positions)
+        if positions.get(owner) is not saved:raise ValueError('定位已撤销、更新或过期，请重新查询')
+        return remember(found,owner)
 def route(body,owner):
     k1,k2=body.get('origin'),body.get('destination')
     with lock:
@@ -91,6 +96,8 @@ def route(body,owner):
         x,y=(item[2] if item and item[1]==owner else None for item in (x,y))
     if not x or not y or k1==k2:raise ValueError('请分别确认起点和目的地')
     mode=body.get('mode','walk')
+    target=str(body.get('arrive_by','')).strip()
+    if mode=='transit' and target:raise ValueError('公交路线目前仅支持当前时刻的估算，请清空指定抵达时间')
     if amap:
         measurement=amap.route(x,y,mode)
     else:
@@ -104,7 +111,6 @@ def route(body,owner):
             for m in leg.get('maneuvers',[]):
                 if isinstance(m.get('instruction'),str):measurement['steps'].append(m['instruction'])
     now=datetime.now(ZoneInfo('Asia/Shanghai'))
-    target=str(body.get('arrive_by','')).strip()
     deadline=datetime.fromisoformat(target) if target else None
     if deadline is not None:
         deadline=deadline.replace(tzinfo=now.tzinfo) if deadline.tzinfo is None else deadline.astimezone(now.tzinfo)
