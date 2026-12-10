@@ -33,7 +33,7 @@ h2{font-size:1rem;margin:0 0 .4rem}.summary{justify-content:flex-start;align-ite
 const E=id=>document.getElementById(id), root='/edgeguide-wallet/';
 let seq=0, session='', polling=false, binding=false, armed=false, stage='ready', live=false, pinConfirm=false;
 let choices=[],selected=-1, trace=[], locationUntil=0, locationBusy=false, locationGeneration=0, traceTurn=-1;
-function resetTrace(){E('deepseek-thought').hidden=true;E('thought-text').textContent='';trace=[];E('trace-count').textContent='';E('trace-list').replaceChildren();E('trace-status').textContent='等待本轮执行记录。';}
+function resetTrace(){E('deepseek-thought').hidden=true;E('thought-text').textContent='';delete E('thought-text').dataset.step;trace=[];E('trace-count').textContent='';E('trace-list').replaceChildren();E('trace-status').textContent='等待本轮执行记录。';}
 const CHAT_STORAGE='edgeguide.chat.v1', prefModes=['walk','transit','drive'];
 let chatRows=[], saveChat=false, rememberAgent=false, preferred='', chatBusy=false, chatActive=false, chatSending=false, preferenceSynced=false, lastChatSeq=0;
 try{
@@ -154,7 +154,7 @@ function renderRouteOption(x){
 }
 function renderOuting(x){
  E('agent-panel').hidden=false;
- E('agent-summary').textContent='返回期限 '+timeLabel(x.return_by)+' · '+x.source+' · 预留 '+x.buffer_min+' 分钟';
+ E('agent-summary').textContent='返回期限 '+timeLabel(x.return_by)+' · '+x.source+' · 预留 '+x.buffer_min+' 分钟'+(x.protection?' · '+x.protection:'');
  E('agent-cards').replaceChildren(...(x.candidates||[]).map(r=>{
    const c=node('article','agent-card'), status=node('span','agent-outcome',r.feasible?'符合时间要求':'时间不足');
    status.dataset.state=r.feasible?'yes':'no';
@@ -173,11 +173,12 @@ function event(x){
  else if(kind==='CHOICE_FOCUS'){if(choices.length&&Number.isInteger(x.index)&&x.index>=0&&x.index<choices.length){selected=x.index;list('choice-list',choices);setStage('pick');}}
  else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){choices=[];E('choices').hidden=true;setStage('working');}
  else if(kind==='CHAT_READY'){setStage(choices.length?'pick':'ready');}
- else if(kind==='AGENT_STEP'){E('agent-step').textContent='决策 '+x.step;E('agent-panel').hidden=false;E('agent-summary').textContent='小路根据对话和工具证据决定下一步。';}
+ else if(kind==='AGENT_STEP'){E('agent-step').textContent='决策 '+x.step;E('agent-panel').hidden=false;if(!E('agent-cards').children.length)E('agent-summary').textContent='小路根据对话和工具证据决定下一步。';}
  else if(kind==='AGENT_ROUTE_OPTION'){renderRouteOption(x);}
  else if(kind==='AGENT_OUTING'){renderOuting(x);}
  else if(kind==='MEMORY_NOTICE'){E('chat-status').textContent=x.message;}
- else if(kind==='MODEL_REASONING'&&E('model-thought').checked){E('deepseek-thought').hidden=false;E('thought-text').textContent=(E('thought-text').textContent+x.message).slice(0,12000);}
+ else if(kind==='AGENT_FALLBACK'){E('agent-panel').hidden=false;E('agent-summary').textContent=x.message;}
+ else if(kind==='MODEL_REASONING'&&E('model-thought').checked){E('deepseek-thought').hidden=false;const pre=E('thought-text');if(pre.dataset.step!==String(x.step||1)){pre.textContent+='\n\n［第 '+(x.step||1)+' 轮］\n';pre.dataset.step=String(x.step||1);}pre.textContent=(pre.textContent+x.message).slice(0,48000);}
  else if(kind==='MODEL_REASONING_EMPTY'&&E('model-thought').checked){if(!E('thought-text').textContent){E('deepseek-thought').hidden=false;E('thought-text').textContent='本次模型调用没有返回思考文本。';}}
  else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':'listen');}
  else if(['AGENT_WORKING','TRANSCRIBING','TOOL_STARTED'].includes(kind)){setStage('working');}
