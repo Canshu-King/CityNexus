@@ -1,8 +1,9 @@
-param(
+﻿param(
  [Parameter(Mandatory=$true)][string]$TtsPython,
  [Parameter(Mandatory=$true)][string]$ModelDir,
  [ValidateSet('Serena','Vivian')][string]$Voice='Serena',
  [ValidateSet('cpu','cuda:0')][string]$Device='cpu',
+ [ValidateSet('float32','bfloat16')][string]$CpuDtype='float32',
  [ValidateRange(3,120)][int]$TimeoutSec=40,
  [string]$CityNexusHome='D:\moodle\CityNexus',
  [string]$SerialPort='COM6',
@@ -55,7 +56,7 @@ $env:PYTHONUTF8='1'
 $env:OPENBLAS_NUM_THREADS='1'
 $env:OMP_NUM_THREADS='4'
 $env:MKL_NUM_THREADS='4'
-$argsQ='"'+$qwen+'" --model-dir "'+$ModelDir+'" --size 0.6b --device '+$Device
+$argsQ='"'+$qwen+'" --model-dir "'+$ModelDir+'" --size 0.6b --device '+$Device+' --cpu-dtype '+$CpuDtype
 $worker=Start-Process -FilePath $TtsPython -ArgumentList $argsQ -WorkingDirectory $repo -WindowStyle Hidden -PassThru -RedirectStandardOutput "$state\qwen.out" -RedirectStandardError "$state\qwen.err"
 $success=$false
 try {
@@ -69,6 +70,13 @@ try {
     Start-Sleep -Milliseconds 750
  }
  if(!$ready){throw 'Qwen failed to become ready; the previous service was not stopped.'}
+ $quick='from dataclasses import replace; from tts_provider import Settings, GREETING, synthesize; cfg=replace(Settings.from_env(),fallback_windows=False); clip=synthesize(GREETING,None,cfg); assert 0<len(clip.data)<=24000, "greeting does not fit board cache"; print("Qwen greeting verified",clip.elapsed_ms,"ms")'
+ Push-Location $PSScriptRoot
+ try {
+   & (Join-Path $CityNexusHome '.venv\Scripts\python.exe') -c $quick
+   if($LASTEXITCODE){throw 'Qwen voice or greeting cache check failed; previous service intact.'}
+ } finally {Pop-Location}
+
  if($old){
    $current=Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyContinue|Select-Object -First 1
    if(!$current -or $current.OwningProcess -ne $old){throw 'The previous service changed while Qwen was starting.'}

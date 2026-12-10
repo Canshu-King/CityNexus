@@ -17,6 +17,7 @@ def main():
     ap.add_argument("--model-dir", required=True)
     ap.add_argument("--size", choices=("0.6b", "1.7b"), default="0.6b")
     ap.add_argument("--device", choices=("cuda:0", "cpu"), default="cuda:0")
+    ap.add_argument("--cpu-dtype", choices=("float32", "bfloat16"), default="float32")
     ap.add_argument("--port", type=int, default=int(os.environ.get("EDGEGUIDE_QWEN_PORT", "8771")))
     args = ap.parse_args()
     key = os.environ.get("EDGEGUIDE_QWEN_KEY", "")
@@ -39,7 +40,9 @@ def main():
             ap.error("CUDA unavailable; use an explicitly selected CPU mode or another voice")
         dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
     else:
-        dtype = torch.float32
+        torch.set_num_threads(min(4, max(1, os.cpu_count() or 1)))
+        torch.set_num_interop_threads(1)
+        dtype = getattr(torch, args.cpu_dtype)
     # SDPA avoids the optional FlashAttention2 installation on Windows.
     model = Qwen3TTSModel.from_pretrained(
         str(path), device_map=args.device, dtype=dtype,
@@ -88,9 +91,11 @@ def main():
                 pass
 
         def authorized(self):
-            return (self.headers.get("Host") == f"127.0.0.1:{args.port}"
+            supplied = self.headers.get("X-EdgeGuide-TTS-Key", "")
+            return (supplied.isascii()
+                    and self.headers.get("Host") == f"127.0.0.1:{args.port}"
                     and not self.headers.get("Origin")
-                    and hmac.compare_digest(self.headers.get("X-EdgeGuide-TTS-Key", ""), key))
+                    and hmac.compare_digest(supplied, key))
 
         def do_GET(self):
             if self.path != "/health" or not self.authorized():
@@ -126,7 +131,7 @@ def main():
 
     # A single model and single inference at a time; no unbounded GPU request queue.
     with HTTPServer(("127.0.0.1", args.port), H) as server:
-        print(f"Qwen CustomVoice {args.size} ready on loopback port {args.port}", flush=True)
+        print(f"Qwen CustomVoice {args.size} ready on loopback port {args.port} ({args.device}, {dtype})", flush=True)
         server.serve_forever()
 
 
