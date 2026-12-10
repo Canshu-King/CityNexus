@@ -160,14 +160,18 @@ class AmapWallet:
     def route(self, x, y, mode):
         if mode not in ("walk", "drive", "transit"):
             raise ValueError("不支持的出行方式")
-        if y.get("provider") != "高德地图":
-            raise ValueError("请重新通过高德确认目的地")
-        if x.get("provider") not in ("高德地图", "浏览器定位"):
-            raise ValueError("请重新通过高德确认起点")
-        if _city(y.get("city")) != _city(self.city):
-            raise ValueError("目的地不属于当前高德城市")
-        if x.get("provider") == "高德地图" and _city(x.get("city")) != _city(self.city):
-            raise ValueError("起点不属于当前高德城市")
+        # Location records are created only by wallet.live_position/position.
+        # Accept a validated fix as either endpoint (including a return trip).
+        for point in (x,y):
+            provider=point.get("provider")
+            if provider not in ("高德地图","浏览器定位","板载 GPS"):
+                raise ValueError("请确认有效高德地点或实时定位")
+            if provider=="高德地图" and _city(point.get("city"))!=_city(self.city):
+                raise ValueError("地点不属于当前高德城市")
+            if provider!="高德地图" and point.get("crs")!="WGS84":
+                raise ValueError("定位坐标系无效")
+        if x.get("provider")!="高德地图" and y.get("provider")!="高德地图":
+            raise ValueError("请至少确认一个高德地点")
         p, q = to_gcj(x), to_gcj(y)
         if p == q:
             raise ValueError("起点与目的地相同")
