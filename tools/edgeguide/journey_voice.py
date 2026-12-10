@@ -207,7 +207,13 @@ def answer_context(kind, context, proposals=None, now=None):
     if kind == "replans":
         evidence["source"] += " / Replans"
         evidence["proposal_ids"] = [p["id"] for p in proposals]
-    return {"text": text, "evidence": evidence, "journey_path": "/v8/" + context["journey_id"]}
+    result={"text": text, "evidence": evidence, "journey_path": "/v8/" + context["journey_id"]}
+    if kind=="deadline":
+        # Machine-readable deadline for the local outing planner; never infer it
+        # from the Chinese display string or send private Journey data to a model.
+        w=context.get("window") or {}
+        result["return_window"]={"must_depart_by":w.get("must_depart_by"),"snapshot_at":context["snapshot_at"]}
+    return result
 
 
 class JourneyReadClient:
