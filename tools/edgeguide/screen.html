@@ -257,7 +257,8 @@ async function poll(){
   const terminal=d.terminal||{},hw=terminal.hardware||{};
   expandedKeys=hw.keys===true;matrixKeys=hw.matrix===true;
   const menu=E('panel-menu'),menuFocus=terminal.menu_focus;
-  menu.dataset.empty=String(!matrixKeys||terminal.page!=='home'||!Number.isInteger(menuFocus)||Boolean(terminal.selection));
+  menu.hidden=!matrixKeys||terminal.page!=='home'||!Number.isInteger(menuFocus)||menuFocus<0||menuFocus>=3||Boolean(terminal.selection);
+  menu.dataset.empty=String(menu.hidden);
   menu.querySelectorAll('[data-menu]').forEach((row,i)=>row.setAttribute('aria-current',i===menuFocus?'true':'false'));
   currentPage=pageNames[terminal.page]?terminal.page:currentPage;
   if(preferenceSynced&&typeof terminal.reasoning==='boolean'){E('model-thought').checked=terminal.reasoning;if(!terminal.reasoning)E('deepseek-thought').hidden=true;}
