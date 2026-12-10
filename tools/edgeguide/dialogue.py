@@ -174,6 +174,9 @@ class Dialogue:
     def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None, live_position=None, map_label='Photon / Valhalla', map_city=None, nearby=None):
         self.journey_read=None
         self.journey_alive=None
+        self.agent=None
+        self.agent_memory=None
+        self.agent_outing=None
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
@@ -431,9 +434,9 @@ class Dialogue:
             if d["busy"]:raise ValueError("请在本轮结束后调整播报")
             d["muted"]=body.get("muted") is not False
 
-    def audio(self,d,g,text,*,progress=False):
+    def audio(self,d,g,text,*,progress=False,publish=True):
         if not self.valid(d,g):return
-        self.emit(d,g,'ASSISTANT_TEXT',message=text,progress=progress)
+        if publish:self.emit(d,g,'ASSISTANT_TEXT',message=text,progress=progress)
         if self.speak and not d["muted"]:
             try:
                 def started():
@@ -492,7 +495,10 @@ class Dialogue:
             if type(index) is not int or not 0<=index<len(pending['options']):
                 raise ValueError('选择项无效')
             d['pending']=None
-            d['chosen']={**pending['chosen'],pending['role']:pending['options'][index]}
+            if pending.get('agent'):
+                d['agent_selected']=pending['options'][index]
+                self.emit(d,d['generation'],'PLACE_CHOSEN',message='已确认 '+d['agent_selected']['name'])
+            else:d['chosen']={**pending['chosen'],pending['role']:pending['options'][index]}
             d['busy']=True
             d['turn']+=1
             g=d['generation']
@@ -504,7 +510,15 @@ class Dialogue:
         if mode is not None and mode not in TRAVEL_MODES:raise ValueError('不支持该出行偏好')
         show_reasoning=body.get('reasoning',False)
         if type(show_reasoning) is not bool:raise ValueError('思考显示设置无效')
-        with self.mu:self.session(owner).update(preferred_mode=mode,show_reasoning=show_reasoning)
+        with self.mu:
+            d=self.session(owner)
+            d.update(preferred_mode=mode,show_reasoning=show_reasoning)
+            if 'memory' in body and self.agent:
+                from xiaolu_bridge import memory_setting
+                if body['memory']!=d.get('remember_agent') or 'agent_state' not in d:
+                    memory_setting(self,owner,d,body['memory'])
+                elif d.get('remember_agent') and self.agent_memory and not d.get('private_lease'):
+                    self.agent_memory.save(owner,d['agent_state'],mode)
 
     def chat_clear(self,owner):
         with self.mu:
@@ -513,11 +527,14 @@ class Dialogue:
             d['events'].clear()
             d.update(id=secrets.token_hex(8),previous={},pending=None,preferred_mode=None,show_reasoning=False,turn=0)
             d.pop('chosen',None)
+            if self.agent:
+                from xiaolu_bridge import clear_memory
+                clear_memory(self,owner,d)
 
     def chat_submit(self,owner,body):
         query=body.get('text')
-        if not isinstance(query,str) or not 2<=len(query.strip())<=100:
-            raise ValueError('请输入 2 到 100 个字')
+        if not isinstance(query,str) or not 2<=len(query.strip())<=(500 if self.agent else 100):
+            raise ValueError('请输入 2 到 500 个字' if self.agent else '请输入 2 到 100 个字')
         with self.mu:
             d=self.session(owner)
             if d['busy']:raise ValueError('小路还在处理本轮，等一下再发')
@@ -616,6 +633,16 @@ class Dialogue:
 
 
     def solve(self,owner,d,g,q):
+        if self.agent:
+            # Preserve the original local, authorized Journey reader for explicit private questions.
+            if d.get('private_lease') and self.journey_read:
+                from journey_voice import question_kind
+                if question_kind(q) is not None:return self.solve_legacy(owner,d,g,q)
+            from xiaolu_bridge import run_turn
+            return run_turn(self,owner,d,g,q)
+        return self.solve_legacy(owner,d,g,q)
+
+    def solve_legacy(self,owner,d,g,q):
         prev=d['previous']
         q=q.strip()
         if len(spoken_text(q))<2:
@@ -831,8 +858,16 @@ class Dialogue:
                 if status:
                     status.cancel()
                     status.join()
-            if result:
-                if source==CHAT_SOURCE:self.emit(d,g,'ASSISTANT_TEXT',message=result,final=True)
+            if result and self.valid(d,g):
+                if isinstance(result,dict):
+                    self.emit(d,g,'ASSISTANT_TEXT',message=result['answer'],final=True)
+                    if source!=CHAT_SOURCE and self.speak and not d['muted']:
+                        # Full answer on screen; short independent speech segments preserve the existing 8s board format.
+                        speech=result['speech']
+                        for i in range(0,len(speech),24):
+                            if not self.valid(d,g):break
+                            self.audio(d,g,speech[i:i+24],publish=False)
+                elif source==CHAT_SOURCE:self.emit(d,g,'ASSISTANT_TEXT',message=result,final=True)
                 else:self.audio(d,g,result)
             return bool(result) and (source==DEVICE or not d['pending'])
         except Exception:
