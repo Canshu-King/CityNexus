@@ -7,6 +7,7 @@
 #include <xc.h>
 #include <stdint.h>
 #include "journey_model.h"
+#include "terminal_keys.h"
 #pragma config FOSC=HS
 #pragma config WDTE=OFF
 #pragma config PWRTE=ON
@@ -19,9 +20,13 @@
 #define RX PORTCbits.RC0
 static eg_plan plan;
 static eg_rx input;
-static eg_wake_button wake;
+static eg_wake_button wake,extra_keys[3];
+static eg_keys_queue key_events;
+#ifdef EDGEGUIDE_MATRIX_RB
+static eg_matrix_key matrix_key;
+#endif
 static void scan_key(void);
-static uint8_t idle_seen,keys_raw,key_ticks,key_stable,error_led,buzz_off=1u;
+static uint8_t idle_seen,error_led,buzz_off=1u;
 static uint16_t tick_us,ms,subsec,last_rx_ms,key_ms;
 static uint8_t out[EG_MAX_PAYLOAD+6u];
 
@@ -96,24 +101,63 @@ static void request(void) {
         reply(EG_ACK,6u,seq);
     } else if(t==EG_GET_STATUS&&n==0u){
         eg_status(&plan,out+5);reply(EG_STATUS,14u,seq);
+    } else if(t==EG_KEYS_GET&&n==3u&&input.body[3]<=2u){
+        uint8_t caps=EG_KEYS_CAP_BASIC;
+#ifdef EDGEGUIDE_MATRIX_RB
+        caps|=EG_KEYS_CAP_MATRIX;
+#endif
+        eg_key_exchange(&key_events,input.body[3],
+            (uint16_t)input.body[4]|((uint16_t)input.body[5]<<8),caps,out+5);
+        reply(EG_KEYS_STATUS,5u,seq);
     } else if(t==EG_WAKE_GET&&n==0u){
         eg_wake_bytes(&wake,out+5);reply(EG_WAKE_STATUS,2u,seq);
     } else if(t==0x01u&&n==0u){
         reply(0x81u,0u,seq); /* optional D1 compatibility, not a journey ACK */
     }
 }
+#ifdef EDGEGUIDE_MATRIX_RB
+/* Only compile after verifying passive 4x4 contacts between RB4..7 and RB0..3
+ * and no other active drivers on those pins. All unselected pins are inputs.
+ * A held independent switch suppresses matrix actions. PICkit must be detached.
+ */
+static uint8_t scan_matrix(uint8_t direct) {
+    uint8_t row,col,low,found=0;
+    if(direct)return 255u;
+    PORTB=0;
+    for(row=0;row<4u;row++){
+        TRISB=(uint8_t)~(0x10u<<row);
+        NOP();NOP();NOP();NOP();NOP();NOP();NOP();NOP();
+        low=(uint8_t)(~PORTB)&15u;
+        TRISB=0xff;
+        for(col=0;col<4u;col++)if(low&(1u<<col)){
+            if(found)return 255u;
+            found=(uint8_t)(row*4u+col+1u);
+        }
+    }
+    return found;
+}
+#endif
 static void scan_key(void) {
-    uint8_t r,k2,press;
+    uint8_t r,press,i;
     if((uint16_t)(ms-key_ms)<10u) return;
     key_ms=ms;
-    r=(uint8_t)(~PORTB)&3u;
+    r=(uint8_t)(~PORTB)&15u;
     press=eg_wake_step(&wake,ms,r&1u);
-    if(press==EG_KEY_SHORT) eg_confirm(&plan);
-    /* K2 leaves the fixed R3 1200 setting in place and clears L4 only. */
-    k2=(r>>1)&1u;
-    if(k2!=keys_raw){keys_raw=k2;key_ticks=0;return;}
-    if(key_ticks<3u){++key_ticks;return;}
-    if(k2!=key_stable){key_stable=k2;if(k2) error_led=0;}
+    if(press==EG_KEY_SHORT){
+        if((eg_flags(&plan)&EG_RISK)&&!plan.muted){
+            eg_confirm(&plan);eg_key_push(&key_events,EG_ALARM_ACK);
+        } else eg_key_push(&key_events,EG_K1_SHORT);
+    } else if(press==EG_KEY_LONG)eg_key_push(&key_events,EG_K1_LONG);
+    for(i=0;i<3u;i++){
+        press=eg_wake_step(&extra_keys[i],ms,(r>>(i+1u))&1u);
+        if(i==0u&&press==EG_KEY_LONG)error_led=0;
+        if(press==EG_KEY_SHORT)eg_key_push(&key_events,(uint8_t)(3u+i*2u));
+        else if(press==EG_KEY_LONG)eg_key_push(&key_events,(uint8_t)(4u+i*2u));
+    }
+#ifdef EDGEGUIDE_MATRIX_RB
+    press=eg_matrix_step(&matrix_key,ms,scan_matrix(r));
+    if(press)eg_key_push(&key_events,press);
+#endif
 }
 static void init_board(void) {
     INTCON=0;ADCON0=0;ADCON1=0x06;
