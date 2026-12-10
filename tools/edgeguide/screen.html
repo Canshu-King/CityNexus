@@ -224,7 +224,7 @@ function event(x){
    E('destination').textContent=x.destination||'路线';E('route-time').textContent=Number.isFinite(x.minutes)?x.minutes+' 分钟':'';
    E('route-detail').textContent=[x.provider,Number.isFinite(x.meters)?x.meters+' 米':''].filter(Boolean).join(' · ');
    list('steps',Array.isArray(x.steps)?x.steps.slice(0,3):[]);E('route').hidden=false;
- }else if(kind==='JOURNEY_CONTEXT'||kind==='TERMINAL_JOURNEY'){E('journey-copy').textContent=x.message||'未返回行程摘要';E('journey-meta').textContent=[x.evidence?.source,x.evidence?.snapshot_at].filter(Boolean).join(' · ')||'CityNexus 实际行程结果';}
+ }else if(kind==='JOURNEY_CONTEXT'||kind==='TERMINAL_JOURNEY'){E('journey-copy').textContent=x.message||'未返回行程摘要';E('journey-meta').textContent=[x.evidence?.source,x.evidence?.snapshot_at].filter(Boolean).join(' · ')||'未返回行程证据';}
  else if(kind==='DEVICE_LOCATION'){setLocation(x.message||'定位暂不可用');}
  else if(kind==='SCREEN_SCROLL'){const el=E('terminal-body');el.scrollTop+=x.delta*el.clientHeight*.8;}
  else if(kind==='COMPASS_STATE'){E('compass-value').textContent=x.calibrated&&Number.isFinite(x.heading)?Math.round(x.heading)+'° 磁北':'未校准 / 无可靠朝向';}
@@ -256,7 +256,7 @@ async function poll(){
   E('pic-alarm').textContent=hw.pic_online?(hw.alarm?'需要出发':'无当前报警'):'未确认';
   E('keys-health').textContent=expandedKeys?(matrixKeys?'K1–K4 / 矩阵':'K1–K4'):'旧版或未确认';
   E('matrix-state').textContent=matrixKeys?'矩阵协议已连接。':'矩阵扫描未启用；以下是预定映射。';
-  E('terminal-notice').textContent=terminal.notice||(armed?'实体按键已绑定':'初次需要连接实体按键');
+  E('terminal-notice').textContent=hw.key_overflow?'按键输入过快，请重新操作':terminal.notice||(armed?'实体按键已绑定':'初次需要连接实体按键');
   for(const el of document.querySelectorAll('.keycap'))el.dataset.last=String(typeof terminal.last_key==='string'&&terminal.last_key.startsWith(el.dataset.k));
   E('board-gps').textContent='板载 GPS：'+({fixed:'已定位 · 优先使用',acquiring:'模块在线 · 等待卫星定位',no_data:'未收到可用卫星报文',uart_error:'串口未启动',offline:'暂未收到板端状态'}[d.gnss]||'等待设备状态');
   E('connection').textContent=armed?(expandedKeys?'实体控制在线':'K1 已绑定'):'屏幕在线 / 未绑定';
@@ -266,6 +266,7 @@ async function poll(){
   else if(!d.active&&stage==='ready'&&armed)setStage('ready');
   for(const x of d.events)event(x);
   if(terminal.selection&&choices.length&&Number.isInteger(terminal.selection.index)){selected=terminal.selection.index;list('choice-list',choices);}
+  else if(d.terminal&&!terminal.selection&&choices.length){choices=[];E('choices').hidden=true;}
   renderTerminal();
  }catch{
   if(live){clean();resetTrace();live=false;chatButtons();}E('board-gps').textContent='板载 GPS：连接已中断';E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
