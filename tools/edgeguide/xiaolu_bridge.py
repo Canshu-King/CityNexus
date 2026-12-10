@@ -139,7 +139,10 @@ def run_turn(dialogue,owner,d,g,q):
             if not valid():raise Cancelled()
             out=brief_route(r,oname,dname,mode)
             out['summary']=f'{out["provider"]} · {out["minutes"]}分钟'
-            s['task']={'origin':oname,'destination':dname,'origin_ref':origin,'destination_ref':dest,'mode':mode,'last_route':out}
+            old=s['task']
+            comparisons=list(old.get('comparisons',[])) if old.get('origin_ref')==origin and old.get('destination_ref')==dest else []
+            comparisons=[r for r in comparisons if r.get('mode')!=mode]+[out]
+            s['task']={'origin':oname,'destination':dname,'origin_ref':origin,'destination_ref':dest,'mode':mode,'last_route':out,'comparisons':comparisons[-3:]}
             d['previous']={'origin':'当前位置' if origin=='here' else oname,'destination':dname,'mode':mode,'time_min':out['minutes']}
             emit('ROUTE',destination=dname,minutes=out['minutes'],meters=out['meters'],mode=mode,
                  provider=out['provider'],steps=out['steps'],message='实际地图估算')
