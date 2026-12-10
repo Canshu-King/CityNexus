@@ -281,6 +281,28 @@ def setup_dialogue():
             from r41_device import DeviceIO
             device=DeviceIO(a.voice_port)
         from tts_provider import GREETING
+        from terminal_control import VOLUME_GAIN
+        speaker_level=3
+        speaker_restore=3
+        speaker_lock=threading.Lock()
+        def speaker_volume(action):
+            nonlocal speaker_level,speaker_restore
+            with speaker_lock:
+                if action=="mute":
+                    if speaker_level:
+                        speaker_restore=speaker_level
+                        speaker_level=0
+                    else:speaker_level=speaker_restore
+                elif action=="up":speaker_level=min(5,speaker_level+1)
+                elif action=="down":speaker_level=max(0,speaker_level-1)
+                if speaker_level:speaker_restore=speaker_level
+                return speaker_level
+        def speaker_pcm(data,level):
+            # Cached level is the middle setting. Lower settings attenuate
+            # around unsigned PCM silence; higher ones saturate safely.
+            if level==3:return data
+            gain=VOLUME_GAIN[level]
+            return bytes(max(0,min(255,128+(sample-128)*gain//65)) for sample in data)
         greeting_lock=threading.Lock()
         greeting_clip=None
         def greeting_audio():
@@ -301,17 +323,19 @@ def setup_dialogue():
             if clip.fallback:return False
             return device.preload_greeting(clip.data,h,valid)
         def board_speak(text,began,valid):
-            if not valid():return
+            if not valid() or not speaker_volume('read'):return
             if text==GREETING:
                 clip,h=greeting_audio()
                 if not valid():return
-                if device and not clip.fallback:
+                if device and not clip.fallback and speaker_volume('read')==3:
                     result=device.play_greeting(clip.data,h,began,valid)
                     if result is not False:
                         return {**result,'tts':clip.info()} if result else None
             else:clip=synthesize_with_info(text)
             if not valid():return
-            result=playback(clip.data,a.voice_port,began=began,valid=valid,device=device)
+            level=speaker_volume('read')
+            if not level:return
+            result=playback(speaker_pcm(clip.data,level),a.voice_port,began=began,valid=valid,device=device)
             return {**result,'tts':clip.info()} if result else None
         speak=board_speak
     d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
@@ -335,6 +359,7 @@ def setup_dialogue():
         d.agent_outing=agent_outing if amap else None
         d.agent_location=agent_location
     if device:
+        d.speaker_volume=speaker_volume
         board_gnss=device.gnss
         board_gnss_state=device.gnss_state
         d.terminal_hardware=device.terminal_state

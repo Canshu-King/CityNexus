@@ -156,7 +156,7 @@ static void scan_key(void) {
         else if(press==EG_KEY_LONG)eg_key_push(&key_events,(uint8_t)(4u+i*2u));
     }
 #ifdef EDGEGUIDE_MATRIX_RB
-    press=eg_matrix_step(&matrix_key,ms,scan_matrix(r));
+    press=eg_matrix_panel_step(&matrix_key,ms,scan_matrix(r));
     if(press)eg_key_push(&key_events,press);
 #endif
 }

@@ -10,16 +10,9 @@ PAGES=("home","route","journey","work","device")
 PAGE_NAMES={"home":"对话","route":"路线","journey":"行程","work":"执行","device":"仪表"}
 KEY_ACTIONS=frozenset(("K1_SHORT","K1_LONG","K2_SHORT","K2_LONG","K3_SHORT","K3_LONG",
                        "K4_SHORT","K4_LONG","ALARM_ACK")+tuple(f"M{i:02d}" for i in range(1,17)))
-MATRIX_PAGES={"M01":"home","M02":"route","M03":"journey","M04":"device","M12":"work"}
-MATRIX_TASKS={
-    "M05":"我现在在哪里？",
-    "M06":"附近有什么值得游玩的地方？",
-    "M07":"附近有哪些餐厅？",
-    "M08":"改用公交或地铁，比较当前路线。",
-    "M09":"改为步行，重新计算当前路线。",
-    "M10":"改为驾车，重新计算当前路线。",
-    "M11":"比较当前目的地的步行、驾车和公共交通方案。",
-}
+PANEL_MENU=("home","route","device")
+VOLUME_GAIN=(0,24,45,65,82,100)
+
 
 def page(d):
     value=d.get("terminal_page","home")
@@ -58,7 +51,8 @@ def snapshot(d):
     if pending and pending.get("options"):
         selection={"index":int(pending.get("focus",0)),"count":len(pending["options"])}
     return {"page":page(d),"last_key":d.get("terminal_key"),
-            "notice":d.get("terminal_notice",""),"selection":selection}
+            "notice":d.get("terminal_notice",""),"selection":selection,
+            "menu_focus":d.get("terminal_menu_focus")}
 
 def notice(dialogue,d,key,text):
     d["terminal_key"]=key
@@ -174,26 +168,46 @@ def handle(dialogue,owner,d,action):
     if action=="ALARM_ACK":return notice(dialogue,d,action,"PIC 已确认本地风险提醒")
     if action=="K2_SHORT":return move(dialogue,d,action,1)
     if action=="K4_SHORT":return move(dialogue,d,action,-1)
-    if action in ("M13","M14"):
-        delta=1 if action=="M14" else -1
+    if action in ("M04","M08","M03"):
+        control=getattr(dialogue,"speaker_volume",None)
+        if not control:return notice(dialogue,d,action,"喇叭音量调节不可用")
+        level=control({"M04":"up","M08":"down","M03":"mute"}[action])
+        return notice(dialogue,d,action,f"喇叭音量 {level}/5" if level else "喇叭已静音，字幕继续")
+    if action=="M11":
+        set_page(d,"home")
+        d["terminal_menu_focus"]=0
+        return notice(dialogue,d,action,"主菜单：问小路")
+    if action=="M13":
+        if "terminal_menu_focus" in d:
+            d.pop("terminal_menu_focus")
+            return notice(dialogue,d,action,"返回对话")
+        if d.get("pending"):return notice(dialogue,d,action,"长按 K4 可结束当前选择")
+        set_page(d,"home")
+        return notice(dialogue,d,action,"返回对话")
+    if action in ("M02","M10","M05","M07"):
+        delta=-1 if action in ("M02","M05") else 1
         if d.get("pending"):return move(dialogue,d,action,delta)
+        if page(d)=="home" and action in ("M02","M10"):
+            focus=(d.get("terminal_menu_focus",0)+delta)%len(PANEL_MENU)
+            d["terminal_menu_focus"]=focus
+            return notice(dialogue,d,action,"主菜单："+PAGE_NAMES[PANEL_MENU[focus]])
+        if action in ("M05","M07"):return move(dialogue,d,action,delta)
         dialogue.emit(d,d["generation"],"SCREEN_SCROLL",delta=delta)
         return notice(dialogue,d,action,"滚动当前页面")
-    if action in ("K3_SHORT","M15","EC11"):return confirm(dialogue,owner,d,action)
+    if action=="M06" and "terminal_menu_focus" in d and not d.get("pending"):
+        current=PANEL_MENU[d.pop("terminal_menu_focus")]
+        set_page(d,current)
+        if current=="home":return handle(dialogue,owner,d,"K1_LONG")
+        return notice(dialogue,d,action,PAGE_NAMES[current])
+    if action in ("K3_SHORT","M06","EC11"):return confirm(dialogue,owner,d,action)
     if action=="K3_LONG":return replay(dialogue,owner,d,action)
-    if action in ("K4_LONG","M16"):
+    if action=="K4_LONG":
         dialogue.stop(owner)
         set_page(d,"home")
         return notice(dialogue,d,action,"已结束当前任务，保留已有对话")
     if action=="K2_LONG":return notice(dialogue,d,action,"PIC 已清除通信错误灯")
-    if action in MATRIX_PAGES:
-        set_page(d,MATRIX_PAGES[action])
-        return notice(dialogue,d,action,PAGE_NAMES[page(d)])
-    if action in MATRIX_TASKS:
-        if d.get("pending"):
-            return notice(dialogue,d,action,"先确认候选，或长按 K4 结束当前任务")
-        return submit(dialogue,owner,d,MATRIX_TASKS[action],action)
     if action in ("K1_SHORT","K1_LONG"):
+        d.pop("terminal_menu_focus",None)
         if d["busy"]:return notice(dialogue,d,action,"当前任务执行中")
         if not d["active"]:
             dialogue.start(owner,source="PIC K1 "+("长按" if action.endswith("LONG") else "短按"))

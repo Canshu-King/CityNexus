@@ -42,6 +42,25 @@ int main(void) {
     assert(!eg_matrix_step(&m,350,0));
     assert(!eg_matrix_step(&m,360,16));
     assert(eg_matrix_step(&m,400,16)==32u);
+    {
+        eg_matrix_key panel={0};
+        assert(!eg_matrix_panel_step(&panel,0,8));
+        assert(!eg_matrix_panel_step(&panel,35,8));
+        assert(!eg_matrix_panel_step(&panel,100,0));
+        assert(eg_matrix_panel_step(&panel,135,0)==24u);
+        assert(!eg_matrix_panel_step(&panel,200,8));
+        assert(!eg_matrix_panel_step(&panel,235,8));
+        assert(eg_matrix_panel_step(&panel,935,8)==19u);
+        assert(!eg_matrix_panel_step(&panel,970,0));
+        assert(!eg_matrix_panel_step(&panel,1005,0));
+        assert(!eg_matrix_panel_step(&panel,1100,13));
+        assert(!eg_matrix_panel_step(&panel,1135,13));
+        assert(eg_matrix_panel_step(&panel,1835,13)==27u);
+        assert(!eg_matrix_panel_step(&panel,1870,0));
+        assert(!eg_matrix_panel_step(&panel,1905,0));
+        assert(!eg_matrix_panel_step(&panel,2000,4));
+        assert(eg_matrix_panel_step(&panel,2035,4)==20u);
+    }
     puts("PASS: R4.8 queue order, ack/retry, baseline, overflow, wrap, debounce and matrix ambiguity");
     return 0;
 }

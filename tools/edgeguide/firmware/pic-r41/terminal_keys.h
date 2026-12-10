@@ -62,4 +62,33 @@ static uint8_t eg_matrix_step(eg_matrix_key *k,uint16_t now,uint8_t value){
     }
     return 0u;
 }
+/* R4.9: B and * distinguish tap/hold. Unassigned physical 3 and 9 are
+ * suppressed; their unused wire codes carry the two hold events. */
+static uint8_t eg_matrix_panel_step(eg_matrix_key *k,uint16_t now,uint8_t value) {
+    uint8_t prior;
+    if(value!=k->raw){k->raw=value;k->raw_since=now;}
+    if(value==255u)k->fired=1;
+    if(k->raw!=k->stable && (uint16_t)(now-k->raw_since)>=35u){
+        prior=k->stable;
+        k->stable=k->raw;
+        if(!k->stable){
+            uint8_t code=0;
+            if(!k->fired && (prior==8u || prior==13u))
+                code=(uint8_t)(EG_MATRIX_FIRST+prior-1u);
+            k->fired=0;
+            return code;
+        }
+        k->held_since=now;
+        if(!k->fired && k->stable!=8u && k->stable!=13u){
+            k->fired=1;
+            if(k->stable!=3u && k->stable!=11u && k->stable!=255u)
+                return (uint8_t)(EG_MATRIX_FIRST+k->stable-1u);
+        }
+    }
+    if(!k->fired && k->raw==k->stable && (uint16_t)(now-k->held_since)>=700u){
+        if(k->stable==8u){k->fired=1;return EG_MATRIX_FIRST+2u;}
+        if(k->stable==13u){k->fired=1;return EG_MATRIX_FIRST+10u;}
+    }
+    return 0;
+}
 #endif

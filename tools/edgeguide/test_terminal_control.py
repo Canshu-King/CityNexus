@@ -61,12 +61,25 @@ class TerminalTests(unittest.TestCase):
         self.assertFalse(self.s["active"])
         self.d.record_one.assert_not_called()
 
-    def test_matrix_page_and_scroll(self):
-        self.press("M12")
-        self.assertEqual(page(self.s),"work")
-        self.press("M14")
-        self.assertEqual(page(self.s),"work")
+    def test_matrix_menu_and_scroll(self):
+        self.press("M11")
+        self.press("M10")
+        self.assertEqual(self.s["terminal_menu_focus"],1)
+        self.press("M06")
+        self.assertEqual(page(self.s),"route")
+        self.press("M10")
         self.assertTrue(any(x["kind"]=="SCREEN_SCROLL" and x["delta"]==1 for x in self.s["events"]))
+        self.press("M05")
+        self.assertEqual(page(self.s),"home")
+
+    def test_matrix_volume_is_global_and_does_not_select(self):
+        self.s.update(active=True,pending={"decision":"d","options":[{},{}]})
+        self.d.select=Mock()
+        self.d.speaker_volume=Mock(side_effect=[4,3,0])
+        for a in ("M04","M08","M03"):self.assertTrue(self.press(a))
+        self.assertEqual([x.args[0] for x in self.d.speaker_volume.call_args_list],["up","down","mute"])
+        self.assertIn("静音",self.s["terminal_notice"])
+        self.d.select.assert_not_called()
 
     def test_physical_page_not_overridden_by_result_during_same_turn(self):
         self.s.update(active=True,turn=2)
