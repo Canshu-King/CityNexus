@@ -383,6 +383,11 @@ void app_main(void) {
     ESP_ERROR_CHECK(gpio_set_level(OE,0)); ESP_ERROR_CHECK(gpio_config(&g)); ESP_ERROR_CHECK(gpio_set_level(OE,0));
     esp_err_t e=uart_driver_install(CON,4096,0,0,NULL,0);
     if(e!=ESP_OK && !uart_is_driver_installed(CON)) { printf("CONSOLE ERROR %s\n",esp_err_to_name(e)); return; }
+    /* ESP-IDF default console Kconfig fixes startup at 115200.
+       Set the CH343 console speed explicitly; PIC remains on UART1. */
+#ifdef EDGEGUIDE_USB_BAUD
+    ESP_ERROR_CHECK(uart_set_baudrate(CON,EDGEGUIDE_USB_BAUD));
+#endif
     setvbuf(stdout,NULL,_IONBF,0);
     uart_config_t c={.baud_rate=4800,.data_bits=UART_DATA_8_BITS,.parity=UART_PARITY_DISABLE,
       .stop_bits=UART_STOP_BITS_1,.flow_ctrl=UART_HW_FLOWCTRL_DISABLE,.source_clk=UART_SCLK_DEFAULT};

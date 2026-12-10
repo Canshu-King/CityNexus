@@ -5,6 +5,7 @@
 <section><div class="k blue">01 / 会话</div><h2 id="state" aria-live="polite">连接中</h2><p id="issue" role="alert"></p>
 <div class="grid"><button id="arm">绑定实体按键</button><button id="begin" class="primary">手动开始（备用）</button><button id="device-mic" disabled>用板载麦克风听一轮</button><button id="mic" disabled>用本机麦克风录音</button><button id="audio-mode" disabled>实体喇叭：关闭</button><button id="stop" disabled>结束对话</button></div>
 <div class="grid"><button id="board-keyword" disabled>开启板载唤醒 · 小路</button><button id="keyword" disabled>开启电脑麦克风唤醒</button><p id="keyword-state" role="status">未开启。开启后对电脑麦克风说「你好小路」。</p></div>
+<div class="grid" id="journey-link" hidden><button id="journey-bind">授权语音读取当前行程</button><p id="journey-status" role="status">仅在本机、只读，离开本页即撤销。</p></div>
 <label for="query">文字输入</label><input id="query" maxlength="100" placeholder="从某地到某地" autocomplete="off">
 <button id="send" disabled>发送</button><p class="muted">离线分轮转写，只显示最终字幕。未使用麦克风时不会录音。</p></section>
 <section><div class="k blue">02 / 字幕与路线</div><div id="subtitles" class="log" aria-live="polite"></div><p id="route"></p><div id="choices" class="grid"></div></section>
@@ -13,9 +14,16 @@
 const E=id=>document.getElementById(id), root=location.pathname.replace(/dialog$/,'dialog-');
 let muted=true;let seq=0,id='',active=false,busy=true,rec=null,polling=false;
 const PCM_WORKLET="class P extends AudioWorkletProcessor{constructor(){super();this.buf=new Float32Array(2048);this.n=0}process(input){const c=input[0]?.[0];if(c){for(let i=0;i<c.length;i++){this.buf[this.n++]=c[i];if(this.n===2048){this.port.postMessage(this.buf);this.n=0}}}return true}}registerProcessor('ticket-pcm',P)";
+const journeyID=new URLSearchParams(location.hash.slice(1)).get('journey');
+let journeyToken=null, journeyRenew=0;
+function loginToken(){
+ try{return sessionStorage.getItem('citynexus.traveler.bearer');}catch{return null;}
+}
 async function api(name,data,options={}){
  const o={cache:'no-store',...options};
  if(data!==undefined) Object.assign(o,{method:'POST',headers:{'Content-Type':'application/json','X-EdgeGuide':'1'},body:JSON.stringify(data)});
+ const credential=options.credential||journeyToken;if(credential)o.headers={...o.headers,Authorization:'Bearer '+credential};
+ delete o.credential;
  const r=await fetch(root+name,o), x=await r.json();
  if(!r.ok)throw Error(x.error||'会话服务不可用');
  return x;
@@ -33,7 +41,9 @@ function syncButtons(){
 }
 async function poll(){
  if(polling)return;polling=true;
+ if(journeyToken&&loginToken()!==journeyToken){clearPrivate();polling=false;return;}
  try{
+  if(journeyToken&&Date.now()>journeyRenew){await api('renew-journey',{});journeyRenew=Date.now()+8000;}
   const d=await api('events?after='+seq);
   if(id && id!==d.id){E('tools').replaceChildren();E('subtitles').replaceChildren();E('route').textContent='';}
   id=d.id;seq=d.seq;active=d.active;busy=d.busy;
@@ -47,6 +57,7 @@ async function poll(){
    else if(kind==='USER_TRANSCRIPT'||kind==='ASSISTANT_TEXT')add(E('subtitles'),(kind==='USER_TRANSCRIPT'?'你 / '+x.source:'EdgeGuide')+'：'+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
    else if(kind==='WAKE_CACHE')add(E('tools'),x.message);
    else if(kind==='WAKE_TIMING')add(E('tools'),'待机至录音就绪 '+x.wait_capture_ms+'ms（含等待声音） · 回传 '+x.download_ms+'ms · 识别 '+x.asr_ms+'ms · '+x.bytes+' B / '+x.chunks+' 块');
+   else if(kind==='JOURNEY_CONTEXT'){add(E('tools'),'真实行程快照 / '+x.evidence.snapshot_at);E('route').textContent=x.message;}
    else if(kind==='ROUTE')E('route').textContent=x.destination+' · '+x.minutes+' 分钟'+(x.meters?' · '+x.meters+' 米':'');
    else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){E('choices').replaceChildren();add(E('tools'),x.message);}
    else if(kind==='TASK_NEEDS_DECISION'){
@@ -68,7 +79,7 @@ async function poll(){
   if(clearMic&&wake)wake.matched=false;
   syncKeyword();
   syncButtons();
- }catch(x){E('state').textContent='会话连接异常';if(wake)stopKeyword();}
+ }catch(x){if(journeyToken)clearPrivate();E('state').textContent='会话连接异常';if(wake)stopKeyword();}
  finally{polling=false;}
 }
 async function action(name,body={}){
@@ -76,6 +87,28 @@ async function action(name,body={}){
  try{await api(name,body);await poll();}
  catch(x){E('issue').textContent=x.message;}
 }
+function clearPrivate(){
+ const old=journeyToken;journeyToken=null;
+ if(old)api('unbind-journey',{},{credential:old,keepalive:true}).catch(()=>{});
+ for(const id of ['subtitles','tools','route','choices'])E(id).replaceChildren();
+ E('journey-status').textContent='未绑定；需重新授权。';
+ E('journey-bind').textContent='授权语音读取当前行程';
+}
+if(journeyID&&/^[0-9a-f-]{36}$/i.test(journeyID))E('journey-link').hidden=false;
+E('journey-bind').onclick=async()=>{
+ if(journeyToken){clearPrivate();return;}
+ const t=loginToken();
+ if(!t){E('journey-status').textContent='请从同一标签页已登录的 CityNexus 行程打开。';return;}
+ try{
+  await api('bind-journey',{journey:journeyID},{credential:t});
+  if(loginToken()!==t){api('unbind-journey',{},{credential:t}).catch(()=>{});return;}
+  journeyToken=t;journeyRenew=Date.now()+8000;
+  E('journey-bind').textContent='解除绑定并清空字幕';
+  E('journey-status').textContent='已授权只读，可以问下一站、最迟出发或重要预约。';
+  await poll();
+ }catch(e){E('journey-status').textContent=e.message;}
+};
+window.addEventListener('pagehide',()=>{if(journeyToken)clearPrivate();});
 E('begin').onclick=()=>action('start');
 E('device-mic').onclick=()=>action('record');
 E('arm').onclick=()=>action('arm');

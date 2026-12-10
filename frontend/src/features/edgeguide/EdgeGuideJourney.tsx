@@ -189,7 +189,9 @@ export default function EdgeGuideJourney() {
     <header className="eg-head">
       <a href={JOURNEY_ID_SEGMENT.test(id) ? "/v8/" + encodeURIComponent(id) : "/revolution"}>← 返回 CityNexus</a>
       <div className="eg-kicker">CITYNEXUS / EDGEGUIDE</div>
-      <a href="/edgeguide-wallet/">临时路线票夹</a><h1>你的旅程伴侣</h1>
+      <a href="/edgeguide-wallet/">临时路线票夹</a>
+      {isReady && JOURNEY_ID_SEGMENT.test(id) && <a href={"/edgeguide-wallet/dialog#journey="+encodeURIComponent(id)}>语音询问这趟行程</a>}
+      <h1>你的旅程伴侣</h1>
       <p>{view ? view.journey.title : "从真实 CityNexus 行程读取当前活动与下一站"}</p>
       <button onClick={() => void refresh()} disabled={loading}>{loading ? "读取中…" : "刷新行程"}</button>
     </header>

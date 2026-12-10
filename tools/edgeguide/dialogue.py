@@ -8,6 +8,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+BOARD_GREETING = '小路在。想去哪？'
 PROMPT = '我在。你现在在哪里，想去哪儿？'
 DEVICE = 'INMP441'
 WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.]?$')
@@ -116,6 +117,8 @@ class OfflineASR:
 
 class Dialogue:
     def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None):
+        self.journey_read=None
+        self.journey_alive=None
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
@@ -286,7 +289,7 @@ class Dialogue:
 
     def valid(self,d,g):
         with self.mu:
-            return g==d['generation'] and d['active']
+            return g==d['generation'] and d['active'] and (not d.get('private_lease') or bool(self.journey_alive and self.journey_alive(d['private_lease'])))
 
     def start(self,owner,source='网页（手动替代）'):
         with self.mu:
@@ -299,6 +302,7 @@ class Dialogue:
             d['busy']=True
             d['previous']={}
             d['pending']=None
+            d.pop('chosen',None)
             d['turn']=0
             g=d['generation']
             self.emit(d,g,'WAKE',source=source,message='已唤醒')
@@ -334,12 +338,12 @@ class Dialogue:
                     if not self.valid(d,g):return False
                     return self.emit(d,g,'SPEAKING',message='板端开始播放',progress=progress)
                 completed=self.speak(text,started,lambda:self.valid(d,g))
-                if completed:self.emit(d,g,'SPOKEN',message='板端确认播放完成',progress=progress)
+                if completed:self.emit(d,g,'SPOKEN',message='板端确认播放完成',progress=progress,cached=bool(isinstance(completed,dict) and completed.get('cached')))
             except Exception:
                 self.emit(d,g,'AUDIO_UNAVAILABLE',message='实体播报未确认，保留字幕')
 
     def greeting(self,owner,d,g,source):
-        try:self.audio(d,g,'小路在。你想去哪儿？' if source in (WORD_SOURCE,BOARD_WORD_SOURCE) else PROMPT)
+        try:self.audio(d,g,BOARD_GREETING if source in (WORD_SOURCE,BOARD_WORD_SOURCE) else PROMPT)
         finally:self.finish(d,g)
         if self.device_listen and (source.startswith("PIC") or source in (WORD_SOURCE,BOARD_WORD_SOURCE)):
             for _ in range(10):
@@ -477,6 +481,16 @@ class Dialogue:
         if STOP.fullmatch(q):
             self.stop(owner)
             return None
+        if self.journey_read:
+            from journey_voice import question_kind, JourneyUnavailable
+            if question_kind(q) is not None and d.get('private_lease'):
+                try:
+                    result=self.tool(d,g,'CityNexus · 已授权行程',lambda:self.journey_read(owner,q),
+                        lambda _: '已读取真实行程和当前计划')
+                except JourneyUnavailable as ex:return str(ex)
+                if result:
+                    self.emit(d,g,'JOURNEY_CONTEXT',message=result['text'],evidence=result['evidence'],journey_path=result['journey_path'])
+                    return result['text']
         if DEVICE_DIRECTION.search(q):
             if not self.compass:return '罗盘还没接入这个会话，不能给出朝向。'
             c=self.tool(d,g,'QMC5883P',lambda:self.compass_status(owner),

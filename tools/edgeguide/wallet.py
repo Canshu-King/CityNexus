@@ -121,7 +121,7 @@ def setup_dialogue():
     if dep:sys.path.append(dep)
     fallback=os.environ.get("EDGEGUIDE_VOSK_DEPS")
     if fallback:sys.path.append(fallback)
-    from dialogue import Dialogue, OfflineASR
+    from dialogue import BOARD_GREETING, Dialogue, OfflineASR
     from functools import lru_cache
     is_device=os.environ.get('EDGEGUIDE_R41_DEVICE')=='1'
     device=None
@@ -132,7 +132,7 @@ def setup_dialogue():
         if is_device:
             from r41_device import DeviceIO
             device=DeviceIO(a.voice_port)
-        greeting_text='小路在。你想去哪儿？'
+        greeting_text=BOARD_GREETING
         @lru_cache(maxsize=1)
         def greeting_audio():
             clip=synthesize(greeting_text)
@@ -171,6 +171,30 @@ def setup_dialogue():
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
 dialog_html=(folder/'dialogue.html').read_bytes() if dialogue else b''
 
+from journey_voice import UUID, JourneyReadClient, JourneyUnavailable
+voice_origin=os.environ.get('EDGEGUIDE_JOURNEY_ORIGIN','')
+if voice_origin and not re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}',voice_origin):
+    raise ValueError('Invalid explicit loopback voice proxy origin')
+voice_host=voice_origin.removeprefix('http://')
+voice_bindings={}
+voice_lease_seconds=35
+voice_client=JourneyReadClient(port=int(os.environ.get('EDGEGUIDE_JOURNEY_BACKEND_PORT','8000')))
+def binding_live(binding):
+    return binding.get('expires',0)>time.monotonic()
+def bound_answer(owner,question):
+    with dialogue.mu:
+        b=voice_bindings.get(owner)
+        if not b or not binding_live(b):raise JourneyUnavailable('行程授权已结束，请重新绑定')
+        bearer,jid=b['bearer'],b['id']
+    result=voice_client.answer(bearer,jid,question)
+    with dialogue.mu:
+        if voice_bindings.get(owner) is not b or not binding_live(b):
+            raise JourneyUnavailable('行程授权已更新，已丢弃旧回复')
+    return result
+if dialogue:
+    dialogue.journey_read=bound_answer
+    dialogue.journey_alive=binding_live
+
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def answer(self,code,data=None,cookie=None,html=None):
@@ -184,13 +208,78 @@ class H(BaseHTTPRequestHandler):
         c=SimpleCookie();c.load(self.headers.get('Cookie',''))
         v=c.get('edgeguide_sid');s=v.value if v else ''
         return s if re.fullmatch(r'[A-Za-z0-9_-]{32}',s) else None
+    def supplied_bearer(self):
+        raw=self.headers.get('Authorization','')
+        return raw[7:] if raw.startswith('Bearer ') and 7<len(raw)<=4103 and raw[7:].isascii() else ''
+    def voice_host_allowed(self):
+        return self.headers.get('Host') in (f'127.0.0.1:{a.port}',voice_host) and bool(self.headers.get('Host'))
+    def voice_access(self,owner):
+        with dialogue.mu:
+            b=voice_bindings.get(owner)
+            if not b:return self.voice_host_allowed()
+            return (self.voice_host_allowed() and self.headers.get('Host')==voice_host
+                    and binding_live(b) and hmac.compare_digest(b['bearer'],self.supplied_bearer()))
+    def revoke_voice(self,owner):
+        with dialogue.mu:
+            b=voice_bindings.pop(owner,None)
+            if b:b['expires']=0
+            d=dialogue.session(owner)
+            dialogue.stop(owner)
+            d['events'].clear()
+            d['id']=secrets.token_hex(8)
+            d.pop('private_lease',None)
+            d['previous']={}
+            if dialogue.board_owner==owner:dialogue.board_owner=None
+            if dialogue.arm_owner==owner:dialogue.arm_owner=None
+    def voice_binding_action(self,owner,action,body):
+        with dialogue.mu:
+            for previous,b in list(voice_bindings.items()):
+                if not binding_live(b):self.revoke_voice(previous)
+        if not voice_origin or self.headers.get('Host')!=voice_host or self.headers.get('X-EdgeGuide')!='1':
+            return self.answer(403,{'error':'请从已登录的本机 CityNexus 行程打开'})
+        token=self.supplied_bearer()
+        if not token:return self.answer(401,{'error':'请先登录 CityNexus'})
+        if action=='dialog-bind-journey':
+            jid=body.get('journey')
+            if not isinstance(jid,str) or not UUID.fullmatch(jid):
+                raise ValueError('行程标识无效')
+            with dialogue.mu:
+                if not self.voice_access(owner):return self.answer(403,{'error':'语音票夹身份不匹配'})
+            voice_client.answer(token,jid,'下一站')
+            with dialogue.mu:
+                if not self.voice_access(owner):return self.answer(403,{'error':'语音票夹身份不匹配'})
+                self.revoke_voice(owner)
+                b={'bearer':token,'id':jid,'expires':time.monotonic()+voice_lease_seconds}
+                voice_bindings[owner]=b
+                dialogue.session(owner)['private_lease']=b
+            return self.answer(200,{'bound':True})
+        with dialogue.mu:
+            if not self.voice_access(owner) or owner not in voice_bindings:
+                return self.answer(403,{'error':'行程授权已结束'})
+            b=voice_bindings[owner]
+            if action!='dialog-renew-journey':
+                self.revoke_voice(owner)
+                return self.answer(200,{'bound':False})
+        try:voice_client.authorize(token,b['id'])
+        except JourneyUnavailable:
+            with dialogue.mu:
+                if voice_bindings.get(owner) is b:self.revoke_voice(owner)
+            raise
+        with dialogue.mu:
+            if voice_bindings.get(owner) is not b or not binding_live(b):
+                return self.answer(403,{'error':'行程授权已结束'})
+            b['expires']=time.monotonic()+voice_lease_seconds
+            return self.answer(200,{'bound':True})
     def do_GET(self):
         if dialogue and self.path==root+'dialog':
-            return self.answer(200,cookie=self.owner() or secrets.token_urlsafe(24),html=dialog_html)
+            if not self.voice_host_allowed():return self.answer(403,{'error':'仅本机可访问'})
+            owner=self.owner()
+            return self.answer(200,cookie=owner or secrets.token_urlsafe(24),html=dialog_html)
         if dialogue and self.path.startswith(root+'dialog-events?after='):
             try:
                 owner=self.owner()
                 if not owner:return self.answer(403,{'error':'请先进入语音票夹'})
+                if not self.voice_access(owner):return self.answer(403,{'error':'行程授权已结束，请刷新后重新绑定'})
                 after=int(self.path.split('after=',1)[1])
                 return self.answer(200,dialogue.state(owner,after))
             except ValueError:return self.answer(422,{'error':'会话参数无效'})
@@ -200,16 +289,19 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
 
-        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk','dialog-board-keyword'):
+        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk','dialog-board-keyword','dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
             try:
                 owner=self.owner()
-                if not owner or self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':
+                if not owner or not self.voice_host_allowed() or self.headers.get('Origin')!='http://'+self.headers.get('Host',''):
                     return self.answer(403,{'error':'请打开本机语音票夹'})
                 self.connection.settimeout(5)
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<520000 or (f not in ('dialog-submit','dialog-keyword-chunk') and n>128) or (f=='dialog-keyword-chunk' and n>180200):raise ValueError('请求大小无效')
                 b=json.loads(self.rfile.read(n))
                 if not isinstance(b,dict):raise ValueError('请求格式无效')
+                if f in ('dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
+                    return self.voice_binding_action(owner,f,b)
+                if not self.voice_access(owner):return self.answer(403,{'error':'行程授权已结束'})
                 if f=='dialog-board-keyword':
                     if self.headers.get('X-EdgeGuide')!='1':return self.answer(403,{'error':'请使用本机票夹'})
                     return self.answer(200,dialogue.board_keyword_mode(owner,b))

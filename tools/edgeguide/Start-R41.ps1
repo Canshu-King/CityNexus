@@ -1,6 +1,9 @@
 param(
  [string]$CityNexusHome='D:\moodle\CityNexus',
  [string]$SerialPort='COM6',
+ [ValidateSet(115200,230400,460800,921600)][int]$UsbBaud,
+ [string]$JourneyOrigin,
+ [ValidateRange(1,65535)][int]$JourneyBackendPort,
  [string]$IdfPython,
  [string]$SpeechModel,
  [switch]$DeviceFirmware,
@@ -25,6 +28,12 @@ if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyConti
 New-Item -ItemType Directory -Force -Path $state|Out-Null
 $env:PYTHONUTF8='1'
 $env:PYTHONPATH="$repo\backend"
+if($PSBoundParameters.ContainsKey('UsbBaud')){$env:EDGEGUIDE_R42_USB_BAUD=[string]$UsbBaud}
+if($JourneyOrigin){
+ if($JourneyOrigin -notmatch '^http://127\.0\.0\.1:[1-9][0-9]{0,4}$'){throw 'JourneyOrigin must be explicit loopback HTTP.'}
+ $env:EDGEGUIDE_JOURNEY_ORIGIN=$JourneyOrigin
+}
+if($PSBoundParameters.ContainsKey('JourneyBackendPort')){$env:EDGEGUIDE_JOURNEY_BACKEND_PORT=[string]$JourneyBackendPort}
 $env:EDGEGUIDE_R41='1'
 $env:EDGEGUIDE_R41_QUIET=if($Quiet){'1'}else{'0'}
 $env:EDGEGUIDE_R41_NEW_PIC=if($NewPic){'1'}else{'0'}
