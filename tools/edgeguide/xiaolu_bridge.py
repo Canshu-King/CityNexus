@@ -156,11 +156,29 @@ def run_turn(dialogue,owner,d,g,q):
             target=require_string(args,'return_by',40)
             mode=require_string(args,'mode',10)
             stay=args.get('stay_min',30)
-            result=dialogue.agent_outing(term,owner,target,mode,stay,valid)
+            from xiaolu_agent import effective_return, CHINA
+            from datetime import datetime
+            window=None
+            if d.get('private_lease') and dialogue.journey_read:
+                current=dialogue.journey_read(owner,'最迟出发')
+                if current:window=current.get('return_window') or {}
+                if not valid():raise Cancelled()
+                emit('JOURNEY_CONTEXT',message=current['text'],evidence=current['evidence'],journey_path=current['journey_path'])
+            deadline,protection=effective_return(target,datetime.now(CHINA),window)
+            result=dialogue.agent_outing(term,owner,deadline.isoformat(),mode,stay,valid)
             if not valid():raise Cancelled()
+            result['protection']=protection
+            emit('AGENT_OUTING',**result)
+            if d.get('private_lease'):
+                # Keep the exact private schedule deadline on the authorized
+                # screen. The model gets only derived feasible outing options.
+                safe={**result}
+                safe.pop('return_by',None)
+                safe['candidates']=[{k:v for k,v in row.items() if k!='latest_leave'} for row in result['candidates']]
+                s['task']={'outing_query':term,'mode':mode,'stay_min':stay,'outing':safe}
+                return safe
             s['task']={'outing_query':term,'return_by':result['return_by'],'mode':mode,
                        'stay_min':stay,'outing':result}
-            emit('AGENT_OUTING',**result)
             return result
         tools['outing']=outing
 
