@@ -12,9 +12,10 @@ folder=Path(__file__).resolve().parent
 ap=argparse.ArgumentParser()
 ap.add_argument('--port',type=int,default=8767)
 ap.add_argument('--gateway-port',type=int,default=8766)
+ap.add_argument('--voice-port')
 a=ap.parse_args()
 root='/edgeguide-wallet/'
-page=(folder/'wallet.html').read_bytes()
+page=(folder/'wallet.html').read_bytes().replace(b'__VOICE_VISIBILITY__', b'' if a.voice_port else b' hidden')
 lock=threading.RLock()
 places={};plans={}
 TTL=600
@@ -101,6 +102,18 @@ def push(body,owner,key):
                 'code':result.get('code') or result.get('result')}
     except httpx.HTTPError:
         raise RuntimeError('USB 网关当前不可用，未确认 PIC 接收') from None
+
+def voice(body,owner):
+    if not a.voice_port:raise ValueError('此入口未配置喇叭')
+    with lock:
+        prune(plans)
+        p=plans.get(body.get('ticket'))
+        if not p or p[1]!=owner:raise ValueError('路线已失效，请重新规划')
+        plan=p[2]
+    from voice_bridge import speak
+    return speak(plan,a.voice_port)
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def answer(self,code,data=None,cookie=None):
@@ -119,7 +132,7 @@ class H(BaseHTTPRequestHandler):
         else:self.send_error(404)
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
-        if f not in ('search','position','route','push','intent') or self.headers.get('X-EdgeGuide')!='1' or self.headers.get('Transfer-Encoding'):self.send_error(404);return
+        if f not in ('search','position','route','push','intent','voice') or self.headers.get('X-EdgeGuide')!='1' or self.headers.get('Transfer-Encoding'):self.send_error(404);return
         try:
             owner=self.owner()
             if not owner:return self.answer(403,{'error':'请重新打开票夹入口'})
@@ -132,6 +145,9 @@ class H(BaseHTTPRequestHandler):
                 if not 2<=len(q)<=100:raise ValueError('请填写地区和地点名称')
                 out={'places':remember(asyncio.run(search(q)),owner)}
             elif f=='intent':out=parse_intent(b)
+            elif f=='voice':
+                if self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':return self.answer(403,{'error':'请从本机票夹发起播报'})
+                out=voice(b,owner)
             else:out={'key':position(b,owner)} if f=='position' else route(b,owner) if f=='route' else push(b,owner,self.headers.get('X-EdgeGuide-Key',''))
             self.answer(200,out)
         except Exception as ex:
