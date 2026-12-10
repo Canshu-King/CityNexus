@@ -98,6 +98,10 @@ class AmapWallet:
         self._interval = min_interval
 
     @staticmethod
+    def configured():
+        return bool(settings.amap_web_key or os.getenv('AMAP_WEB_KEY'))
+
+    @staticmethod
     def _client():
         key = settings.amap_web_key or os.getenv("AMAP_WEB_KEY") or None
         if not key:
@@ -178,7 +182,8 @@ class AmapWallet:
         else:
             raw = self._call("walking" if mode == "walk" else "driving", p, q)
         r = raw.get("route")
-        if not isinstance(r, dict) or r.get("provider_key") != "amap-web-service":
+        expected = {'walk':'WALK','drive':'AUTO','transit':'TRANSIT'}[mode]
+        if not isinstance(r, dict) or r.get("provider_key") != "amap-web-service" or r.get('mode') != expected or r.get('coordinate_system') != 'GCJ02':
             raise MapUnavailable("AMAP_INVALID_RESPONSE")
         secs, meters = r.get("duration_seconds"), r.get("distance_m")
         if type(secs) is not int or type(meters) is not int or secs <= 0 or meters <= 0:
