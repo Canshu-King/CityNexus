@@ -177,6 +177,7 @@ class Dialogue:
         self.agent=None
         self.agent_memory=None
         self.agent_outing=None
+        self.agent_location=None
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
