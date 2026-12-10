@@ -332,6 +332,19 @@ class AmapClient:
         adcode: str | None = None,
     ) -> dict[str, Any]:
         """Return an AMap walking path for GCJ-02 (latitude, longitude) pairs."""
+        return self._road_route(origin,destination,adcode,mode="WALK")
+
+    def driving(
+        self,
+        origin: tuple[float, float],
+        destination: tuple[float, float],
+        adcode: str | None = None,
+    ) -> dict[str, Any]:
+        """Return an AMap driving path with the same strict evidence rules."""
+        return self._road_route(origin,destination,adcode,mode="AUTO")
+
+    def _road_route(self, origin, destination, adcode, *, mode):
+        endpoint = "/v5/direction/walking" if mode == "WALK" else "/v5/direction/driving"
         origin_pair = _coordinate_pair(origin)
         destination_pair = _coordinate_pair(destination)
         if origin_pair is None or destination_pair is None:
@@ -342,7 +355,7 @@ class AmapClient:
         origin_lat, origin_lon = origin_pair
         destination_lat, destination_lon = destination_pair
         payload, http_status, error = self._request(
-            "/v5/direction/walking",
+            endpoint,
             {
                 "origin": f"{origin_lon:.6f},{origin_lat:.6f}",
                 "destination": f"{destination_lon:.6f},{destination_lat:.6f}",
@@ -391,7 +404,7 @@ class AmapClient:
                 {
                     "segment_index": 0,
                     "subsegment_index": step_index,
-                    "mode": "WALK",
+                    "mode": mode,
                     "source_field": source_field,
                     "coordinate_system": "GCJ02",
                     "coordinates": coordinates,
@@ -412,8 +425,10 @@ class AmapClient:
             )
         route = {
             "provider_key": self.provider_key,
-            "mode": "WALK",
+            "mode": mode,
             "distance_m": distance,
+            "instructions": [text for step in steps if isinstance(step, dict)
+                             if (text := _text(step.get("instruction"), maximum=300)) is not None],
             "duration_seconds": duration,
             "duration_min": math.ceil(duration / 60),
             "origin": self._point(*origin_pair),
@@ -423,7 +438,7 @@ class AmapClient:
             "geometry_status": geometry_status,
             "geometry_provenance": {
                 "source_provider": self.provider_key,
-                "endpoint": "/v5/direction/walking",
+                "endpoint": endpoint,
                 "source_coordinate_system": "GCJ02",
                 "source_fields": source_fields,
                 **self._junction_provenance(geometry_segments),
