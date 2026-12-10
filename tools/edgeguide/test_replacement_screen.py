@@ -49,7 +49,7 @@ class CurrentOriginTests(unittest.TestCase):
     def setUp(self):
         self.lookup=Mock(return_value=[{'key':'target','name':'津湾广场','area':'天津','locality':''}])
         self.plan=Mock(return_value={'destination':'津湾广场','time_min':11,'meters':774})
-        self.position=Mock(return_value='fix')
+        self.position=Mock(return_value={'key':'fix','source':'板载 GPS'})
         self.model=Mock(side_effect=AssertionError('explicit GPS route needs no model'))
         self.d=Dialogue(lookup=self.lookup,plan=self.plan,model=self.model,speak=None,stt=None,
                         live_position=self.position,map_city='天津市')
@@ -71,7 +71,7 @@ class CurrentOriginTests(unittest.TestCase):
         self.plan.assert_not_called()
 
     def test_where_am_i_never_calls_model(self):
-        self.assertIn('定位已收到',self.d.solve('phone',self.s,0,'我现在在哪儿？'))
+        self.assertIn('板载 GPS已定位',self.d.solve('phone',self.s,0,'我现在在哪儿？'))
         self.position.assert_called_once_with('phone')
         self.model.assert_not_called()
 

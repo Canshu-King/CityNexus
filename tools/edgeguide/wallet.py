@@ -77,28 +77,38 @@ def clear_position(owner):
             if bound==owner and info.get('provider')=='浏览器定位':places.pop(key,None)
     return {'ok':True}
 
-def live_position_key(owner):
+def live_position(owner):
+    fix=board_gnss() if board_gnss else None
+    if fix:
+        lat,lon=checked_pair(fix['lat'],fix['lon'])
+        with lock:
+            prune(places)
+            key=secrets.token_urlsafe(12)
+            places[key]=(time.monotonic()+fix['valid_s'],owner,{'name':'板载 GPS 起点',
+                'provider':'板载 GPS','crs':'WGS84','location':{'latitude':lat,'longitude':lon}})
+        return {'key':key,'source':'板载 GPS'}
     with lock:
         prune(places);prune(positions)
         saved=positions.get(owner)
         if saved:
             for key,(_,bound,info) in places.items():
                 if bound==owner and info is saved[2]:
-                    return key
-    raise ValueError('还没有有效定位。请在替代屏点「授权手机定位」，或直接说出发地点。')
+                    return {'key':key,'source':'授权手机定位'}
+    raise ValueError('板载 GPS 尚未定位。可等它定位、授权手机定位，或直接说出发地。')
 
 def nearby(query,owner):
     if not amap:raise ValueError('附近查询需要启用高德地图')
+    loc=live_position(owner)
     with lock:
-        prune(positions)
-        saved=positions.get(owner)
-        center=saved[2] if saved and saved[1]==owner else None
-    if center is None:raise ValueError('请先在本机票夹授权一次有效定位（120秒内）')
-    found=amap.nearby(center,query)
+        prune(places)
+        lease=places.get(loc['key'])
+    if not lease or lease[1]!=owner:raise ValueError('定位已过期，请重新查询')
+    found=amap.nearby(lease[2],query)
     with lock:
-        prune(positions)
-        if positions.get(owner) is not saved:raise ValueError('定位已撤销、更新或过期，请重新查询')
-        return remember(found,owner)
+        if loc['source']!='板载 GPS':
+            prune(places)
+            if places.get(loc['key']) is not lease:raise ValueError('定位已撤销、更新或过期，请重新查询')
+        return {'places':remember(found,owner),'source':loc['source']}
 def route(body,owner):
     k1,k2=body.get('origin'),body.get('destination')
     with lock:
@@ -176,7 +186,11 @@ def voice(body,owner):
 
 
 
+board_gnss=None
+board_gnss_state=None
+
 def setup_dialogue():
+    global board_gnss,board_gnss_state
     import sys
     dep=os.environ.get("EDGEGUIDE_DEPS")
     if dep:sys.path.append(dep)
@@ -237,9 +251,12 @@ def setup_dialogue():
         keyword_metrics=(lambda:device.last_keyword_metrics) if device else None,
         map_label='高德地图' if amap else 'Photon / Valhalla',
         map_city=amap.city if amap else None,
-        nearby=nearby if amap else None,live_position=live_position_key,
+        nearby=nearby if amap else None,live_position=live_position,
         default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
-    if device:device.start(d.wake_from_device,button_callback=d.display_button)
+    if device:
+        board_gnss=device.gnss
+        board_gnss_state=device.gnss_state
+        device.start(d.wake_from_device,button_callback=d.display_button)
     return d
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
 dialog_html=(folder/'dialogue.html').read_bytes() if dialogue else b''
@@ -356,7 +373,7 @@ class H(BaseHTTPRequestHandler):
                 if not owner:return self.answer(403,{'error':'请先进入语音票夹'})
                 if not self.voice_access(owner):return self.answer(403,{'error':'行程授权已结束，请刷新后重新绑定'})
                 after=int(self.path.split('after=',1)[1])
-                return self.answer(200,dialogue.state(owner,after))
+                return self.answer(200,{**dialogue.state(owner,after),'gnss':board_gnss_state() if board_gnss_state else 'offline'})
             except ValueError:return self.answer(422,{'error':'会话参数无效'})
 
         if self.path==root:self.answer(200,cookie=self.owner() or secrets.token_urlsafe(24))
@@ -421,7 +438,7 @@ class H(BaseHTTPRequestHandler):
                 if not 2<=len(q)<=100:raise ValueError('请填写地区和地点名称')
                 out={'places':remember(asyncio.run(search(q)),owner),'map':map_info()}
             elif f=='position-clear':out=clear_position(owner)
-            elif f=='nearby':out={'places':nearby(b.get('query'),owner),'map':map_info()}
+            elif f=='nearby':out={**nearby(b.get('query'),owner),'map':map_info()}
             elif f=='intent':out=parse_intent(b)
             elif f=='voice':
                 if self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':return self.answer(403,{'error':'请从本机票夹发起播报'})

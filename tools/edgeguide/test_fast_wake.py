@@ -70,3 +70,19 @@ class FastWakeTests(unittest.TestCase):
 
 if __name__=='__main__':
     unittest.main()
+
+class GnssDeviceTests(unittest.TestCase):
+    def test_gnss_rejects_stale_bad_crs_or_invalid_bounds(self):
+        from unittest.mock import Mock
+        import time
+        d=DeviceIO("COM-test")
+        d.last_gnss=(time.monotonic(),"fixed")
+        valid=dict(state="fixed", crs="WGS84", age_ms=10,lat=39.1,lon=117.2)
+        d.get=Mock(return_value=valid)
+        self.assertEqual(d.gnss()["lat"],39.1)
+        for fields in (dict(age_ms=5000),dict(crs="GCJ02"),dict(lat=91),dict(lat=float("nan")),dict(lon=True),dict(state="acquiring")):
+            d.get.return_value={**valid,**fields}
+            self.assertIsNone(d.gnss())
+        d.last_gnss=(time.monotonic()-6,"fixed")
+        self.assertEqual(d.gnss_state(),"offline")
+        self.assertIsNone(d.gnss())

@@ -16,6 +16,7 @@ static int64_t depart_ms=-1, last_draw=-1;
 #include <inttypes.h>
 #include "driver/gpio.h"
 #include "driver/uart.h"
+#include "board_gnss.h"
 #include "driver/i2s_std.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_err.h"
@@ -344,6 +345,8 @@ static void command_json(const char *s){
                    id,ok?"true":"false",business?"true":"false");
         } else if(!strcmp(kind,"get_capabilities")){
             printf("{\"v\":1,\"type\":\"capabilities\",\"id\":\"%s\",\"firmware\":\"EdgeGuide-CityNexus-R4.1-Voice\",\"board_vad\":true,\"greeting_cache\":true,\"record_chunk_max\":1536,\"record\":true,\"compass\":true,\"wake_enabled\":%s}\n",id,business?"true":"false");
+        } else if(!strcmp(kind,"get_gps")){
+            eg_gnss_get(id);
         } else if(!strcmp(kind,"get_status")||!strcmp(kind,"sync_journey")){
             if(business)eg_pic_host(msg,kind,id);
             else printf("{\"v\":1,\"type\":\"ack\",\"id\":\"%s\",\"ok\":false,\"code\":\"PIC_MODE_DISABLED\",\"pic_applied\":false}\n",id);
@@ -436,7 +439,7 @@ void app_main(void) {
     }
     if(!edge_ok) puts("WARN RX edge counter unavailable; raw UART remains usable");
     puts("EdgeGuide UART DIAG D1 READY | V7 | OE=0 | WiFi/peripherals OFF"); command("HELP");
-    static char line[2049]; size_t len=0; bool discard=false; eg_sensor_init();
+    static char line[2049]; size_t len=0; bool discard=false; eg_sensor_init(); eg_gnss_init();
 #ifdef EDGEGUIDE_EC11_PRESS
     ec11_init();
 #endif
@@ -459,7 +462,7 @@ void app_main(void) {
                 last_draw=key;
             }
         }
-        eg_sensor_tick();
+        eg_sensor_tick(); eg_gnss_tick();
 #ifdef EDGEGUIDE_EC11_PRESS
         ec11_tick();
 #endif

@@ -571,10 +571,10 @@ class Dialogue:
             if not self.live_position:
                 return '尚未连接定位。可以在替代屏点「授权手机定位」。'
             try:
-                self.tool(d,g,'定位 · 当前起点',lambda:self.live_position(owner),lambda _: '已收到近期手机定位')
+                loc=self.tool(d,g,'定位 · 当前起点',lambda:self.live_position(owner),lambda x: '已收到近期定位：'+x['source'])
             except ValueError as ex:
                 return str(ex)
-            return '手机定位已收到，可以说「从当前位置去某地」。这里暂不播报详细地址。'
+            return loc['source']+'已定位，可以说「从当前位置去某地」。这里暂不播报详细地址。'
         category=nearby_category(q)
         if category:
             with self.mu:
@@ -585,14 +585,15 @@ class Dialogue:
                     self.emit(d,g,'PLACE_CHOICES_CLEARED',message='开始新的附近查询')
             if not self.nearby:return '附近地点查询需要开启高德地图。'
             try:
-                hits=self.tool(d,g,'高德地图 · 附近地点',lambda:self.nearby(category,owner),lambda h:f'返回 {len(h)} 个地点')
+                found=self.tool(d,g,'高德地图 · 附近地点',lambda:self.nearby(category,owner),lambda h:f"{h['source']} · 返回 {len(h['places'])} 个地点")
+                hits=found['places']
             except ValueError as ex:
                 return str(ex)[:80]
             if not hits:return '附近暂未找到匹配的地点。'
             options=hits[:3]
             self.emit(d,g,'NEARBY_RESULTS',provider='高德地图',query=category,
                 places=[{k:h.get(k) for k in ('name','area','locality','opening_hours_text')} for h in options],
-                message='基于已授权的近期定位')
+                message='基于'+found['source'])
             return '附近找到了'+'、'.join(h['name'][:15] for h in options)+'。详细地址在屏幕上。'
         if DEVICE_DIRECTION.search(q):
             if not self.compass:return '罗盘还没接入这个会话，不能给出朝向。'
@@ -659,8 +660,9 @@ class Dialogue:
                 if not self.live_position:
                     return '尚未连接定位。请先说出发地。'
                 try:
-                    out[k]=self.tool(d,g,'定位 · 当前起点',lambda:self.live_position(owner),
-                        lambda _: '已用此次授权的位置作为起点')
+                    loc=self.tool(d,g,'定位 · 当前起点',lambda:self.live_position(owner),
+                        lambda x: '采用'+x['source']+'作为起点')
+                    out[k]=loc['key']
                 except ValueError as ex:
                     return str(ex)
                 continue

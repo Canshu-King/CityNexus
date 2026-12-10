@@ -15,7 +15,7 @@ h2{font-size:1rem;margin:0 0 .4rem}.summary{justify-content:flex-start;align-ite
 <section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><ol id="choice-list"></ol></section>
 <section class="panel" id="reply" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p></section>
 <details class="panel" id="trace" open><summary>实时执行 <span id="trace-count" class="tag"></span></summary><p id="trace-status" role="status">开始对话后，这里会显示真实调用和结果。</p><ol id="trace-list"></ol></details>
-<section class="panel" aria-labelledby="location-title"><h2 id="location-title">出发定位</h2><p class="desc location-status" id="location-status" role="status">未授权。本次定位只用于当前位置路线或附近查询。</p><div class="location-actions"><button id="locate">授权手机定位</button><button id="clear-location" hidden>撤销定位</button></div></section>
+<section class="panel" aria-labelledby="location-title"><h2 id="location-title">出发定位</h2><p class="desc location-status" id="board-gps">板载 GPS：等待设备状态</p><p class="desc location-status" id="location-status" role="status">未授权。本次定位只用于当前位置路线或附近查询。</p><div class="location-actions"><button id="locate">授权手机定位</button><button id="clear-location" hidden>撤销定位</button></div></section>
 <footer><span id="hw-tip">K1 长按唤醒 · EC11 只用按压，不用旋转</span><a href="/edgeguide-wallet/dialog">调试 / 手动备用</a></footer>
 </main><script>
 const E=id=>document.getElementById(id), root='/edgeguide-wallet/';
@@ -107,6 +107,7 @@ async function poll(){
   if(session&&session!==d.id){clean();resetTrace();traceTurn=-1;locationUntil=0;setLocation('会话已变更，需要时重新授权定位。');setStage('ready');}
   const rebooted=d.seq<seq||(session&&session!==d.id);seq=rebooted?0:d.seq;session=d.id;expireLocation();
   armed=Boolean(d.armed);live=true;pinConfirm=Boolean(d.ec11_available);
+  E('board-gps').textContent='板载 GPS：'+({fixed:'已定位 · 优先使用',acquiring:'模块在线 · 等待卫星定位',no_data:'未收到可用卫星报文',uart_error:'串口未启动',offline:'暂未收到板端状态'}[d.gnss]||'等待设备状态');
   E('connection').textContent=armed?'实体按键已连接':'屏幕已连接 · 按键未绑定';
   E('bind').hidden=armed;E('bind').disabled=binding;
   E('hw-tip').textContent=pinConfirm?'PIC K1 长按 · EC11 按压确认':'PIC K1 长按 · EC11 旋转不参与';
@@ -114,7 +115,7 @@ async function poll(){
   else if(!d.active&&stage==='ready'&&armed)setStage('ready');
   for(const x of d.events)event(x);
  }catch{
-  if(live){clean();resetTrace();live=false;}E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
+  if(live){clean();resetTrace();live=false;}E('board-gps').textContent='板载 GPS：连接已中断';E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
  }finally{polling=false;setTimeout(poll,dayDelay());}
 }
 const dayDelay=()=>document.hidden?1400:400;

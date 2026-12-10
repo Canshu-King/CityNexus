@@ -1,6 +1,7 @@
 """Exclusive COM owner for R4.1; actual PIC wake events and mic/compass RPC."""
 import base64
 import json
+import math
 import os
 import secrets
 import struct
@@ -18,6 +19,7 @@ class DeviceIO:
         self.lines=SerialLines()
         self.capabilities=None
         self.last_keyword_metrics=None
+        self.last_gnss=(0.0,"offline")
         self.lock=threading.RLock()
         self.io_turn=threading.Lock()
         self.s=None
@@ -47,6 +49,7 @@ class DeviceIO:
         self.s=None
         self.lines.reset()
         self.capabilities=None
+        self.last_gnss=(0.0,"offline")
         self.next_retry=time.monotonic()+1
 
     def line(self):
@@ -58,7 +61,12 @@ class DeviceIO:
         try:p=json.loads(text)
         except ValueError:return '',None
         if not isinstance(p,dict) or p.get('v')!=1:return '',None
-        if p.get('type')=='event' and (p.get('source'),p.get('action')) in (('pic','WAKE'),('ec11','PRESS')):
+        if p.get('type')=='gps_status':
+            state=p.get('state')
+            if state in ('fixed','acquiring','no_data','uart_error'):
+                self.last_gnss=(time.monotonic(),state)
+            return '',None
+        if p.get('type')=='event'  and (p.get('source'),p.get('action')) in (('pic','WAKE'),('ec11','PRESS')):
             key=p.get('id')
             if isinstance(key,str) and 1<=len(key)<=80 and key not in self.wake_ids:
                 self.wake_ids=(self.wake_ids+[key])[-32:]
@@ -111,6 +119,26 @@ class DeviceIO:
                 if p.get('ok') is False:raise RuntimeError(str(p.get('code','设备拒绝')))
                 return p
         raise RuntimeError('设备未响应 '+t)
+
+    def gnss_state(self):
+        seen,state=self.last_gnss
+        return state if time.monotonic()-seen<=5 else 'offline'
+
+    def gnss(self):
+        if self.gnss_state()!='fixed':return None
+        if not self.lock.acquire(timeout=.35):return None
+        try:
+            msg=self.get('get_gps','gps',timeout=.7)
+        except (OSError,RuntimeError):
+            return None
+        finally:
+            self.lock.release()
+        lat,lon,age=msg.get('lat'),msg.get('lon'),msg.get('age_ms')
+        if (msg.get('state')!='fixed' or msg.get('crs')!='WGS84' or type(age) is not int or not 0<=age<5000 or
+                type(lat) not in (float,int) or type(lon) not in (float,int) or
+                not math.isfinite(lat) or not math.isfinite(lon) or not -90<=lat<=90 or not -180<=lon<=180):
+            return None
+        return {'lat':lat,'lon':lon,'valid_s':(5000-age)/1000}
 
     def arm(self):
         with self.lock:
