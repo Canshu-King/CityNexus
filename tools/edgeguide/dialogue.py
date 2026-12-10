@@ -98,11 +98,13 @@ class OfflineASR:
             return stream.result.text.strip()
 
 class Dialogue:
-    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None):
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None, prepare_greeting=None, keyword_metrics=None):
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
         self.board_keyword,self.board_keyword_ready=board_keyword,board_keyword_ready
+        self.prepare_greeting=prepare_greeting
+        self.keyword_metrics=keyword_metrics
         self.board_owner=None
         self.default_muted=default_muted
         self.mu=threading.RLock()
@@ -178,6 +180,14 @@ class Dialogue:
         def valid():
             with self.mu:return lease() and not d['active'] and not d['busy']
         try:
+            if self.prepare_greeting and valid():
+                try:
+                    cached=self.prepare_greeting(valid)
+                    with self.mu:
+                        if lease():self.emit(d,d['generation'],'WAKE_CACHE',message='问候语已缓存到板端' if cached else '沿用原语音播报')
+                except Exception:
+                    with self.mu:
+                        if lease():self.emit(d,d['generation'],'WAKE_CACHE',message='问候语缓存不可用，保留原播报方式')
             while True:
                 with self.mu:
                     if not lease():break
@@ -187,10 +197,15 @@ class Dialogue:
                     time.sleep(.15);continue
                 samples=self.board_keyword(valid)
                 if samples and valid():
+                    t0=time.monotonic()
                     word=self.stt(samples)
+                    ms=round((time.monotonic()-t0)*1000)
                     if WAKE_WORD.fullmatch(re.sub(r'\s+','',word)):
                         with self.mu:
-                            if valid():self.start(owner,source=BOARD_WORD_SOURCE)
+                            if valid():
+                                self.start(owner,source=BOARD_WORD_SOURCE)
+                                metric=self.keyword_metrics() if self.keyword_metrics else None
+                                if metric:self.emit(d,d['generation'],'WAKE_TIMING',message='板载候选音频与识别耗时',asr_ms=ms,**metric)
                 time.sleep(.12)
         except Exception:
             with self.mu:self.emit(d,d['generation'],'BOARD_WAKE_ERROR',message='板载语音待机异常，已停麦。')
