@@ -39,12 +39,16 @@ def observe(d,kind,args):
     elif kind=="USER_TRANSCRIPT":
         if d.get("terminal_manual_turn")!=d["turn"]:
             set_page(d,"home",False)
+    elif kind=="AGENT_STEP" and args.get("step")==1:
+        if d.get("terminal_manual_turn")!=d["turn"]:set_page(d,"work",False)
     elif kind in ("ROUTE","AGENT_ROUTE_OPTION","AGENT_OUTING","NEARBY_RESULTS"):
         if d.get("terminal_manual_turn")!=d["turn"]:set_page(d,"route",False)
     elif kind=="JOURNEY_CONTEXT":
         if d.get("terminal_manual_turn")!=d["turn"]:set_page(d,"journey",False)
     elif kind=="ASSISTANT_TEXT" and not args.get("progress") and args.get("message"):
         d["terminal_reply"]=str(args["message"])[:1000]
+        if page(d)=="work" and d.get("terminal_manual_turn")!=d["turn"]:
+            set_page(d,"home",False)
     elif kind=="IDLE":
         set_page(d,"home",False)
 
@@ -104,6 +108,49 @@ def replay(dialogue,owner,d,key):
     threading.Thread(target=play,daemon=True).start()
     return True
 
+def refresh(dialogue,owner,d,key,current):
+    if d["busy"]:return notice(dialogue,d,key,"当前任务仍在执行")
+    if current=="journey" and not (d.get("private_lease") and dialogue.journey_read):
+        return notice(dialogue,d,key,"请先在 CityNexus 登录行程并绑定替代屏")
+    if not d["active"]:dialogue.start(owner,source="PIC 仪表刷新",greet=False)
+    set_page(d,current)
+    d["busy"]=True
+    g=d["generation"]
+    notice(dialogue,d,key,"正在读取"+PAGE_NAMES[current])
+    def read():
+        try:
+            if current=="journey":
+                rows=[]
+                evidence=None
+                for q in ("下一站","最迟出发"):
+                    if not dialogue.valid(d,g):return
+                    try:
+                        result=dialogue.journey_read(owner,q)
+                        if result:
+                            rows.append(result["text"]);evidence=result["evidence"]
+                        else:rows.append(q+"暂未返回")
+                    except Exception:rows.append(q+"暂不可用")
+                if dialogue.valid(d,g):
+                    dialogue.emit(d,g,"TERMINAL_JOURNEY",message="\n".join(rows),evidence=evidence)
+            else:
+                try:
+                    loc=(dialogue.agent_location or dialogue.live_position)(owner)
+                    if dialogue.valid(d,g):
+                        dialogue.emit(d,g,"DEVICE_LOCATION",message=" · ".join(filter(None,[loc.get("source"),loc.get("city"),loc.get("district")])))
+                except Exception:
+                    if dialogue.valid(d,g):dialogue.emit(d,g,"DEVICE_LOCATION",message="尚无可用定位")
+                if not dialogue.valid(d,g):return
+                try:
+                    r=dialogue.compass_status(owner)
+                    dialogue.emit(d,g,"COMPASS_STATE",heading=r.get("heading"),calibrated=r.get("calibrated") is True)
+                except Exception:
+                    dialogue.emit(d,g,"COMPASS_STATE",heading=None,calibrated=False)
+            if dialogue.valid(d,g):
+                with dialogue.mu:notice(dialogue,d,key,"已读取"+PAGE_NAMES[current])
+        finally:dialogue.finish(d,g,typed=True)
+    threading.Thread(target=read,daemon=True).start()
+    return True
+
 def confirm(dialogue,owner,d,key):
     pending=d.get("pending")
     if pending and dialogue.valid(d,d["generation"]):
@@ -112,8 +159,7 @@ def confirm(dialogue,owner,d,key):
         else:dialogue.select(owner,selection)
         return notice(dialogue,d,key,"确认当前候选")
     current=page(d)
-    if current=="journey":return submit(dialogue,owner,d,"我的下一站和最迟出发时间是什么？",key)
-    if current=="device":return submit(dialogue,owner,d,"读取当前位置和电子罗盘状态。",key)
+    if current in ("journey","device"):return refresh(dialogue,owner,d,key,current)
     if current=="work":
         # Physical confirmation on the trace page toggles the actual model's
         # reasoning stream; it never fabricates reasoning in the browser.
@@ -126,8 +172,13 @@ def handle(dialogue,owner,d,action):
     """Caller holds Dialogue.mu and has verified screen binding."""
     if action not in KEY_ACTIONS and action!="EC11":return False
     if action=="ALARM_ACK":return notice(dialogue,d,action,"PIC 已确认本地风险提醒")
-    if action in ("K2_SHORT","M14"):return move(dialogue,d,action,1)
-    if action in ("K4_SHORT","M13"):return move(dialogue,d,action,-1)
+    if action=="K2_SHORT":return move(dialogue,d,action,1)
+    if action=="K4_SHORT":return move(dialogue,d,action,-1)
+    if action in ("M13","M14"):
+        delta=1 if action=="M14" else -1
+        if d.get("pending"):return move(dialogue,d,action,delta)
+        dialogue.emit(d,d["generation"],"SCREEN_SCROLL",delta=delta)
+        return notice(dialogue,d,action,"滚动当前页面")
     if action in ("K3_SHORT","M15","EC11"):return confirm(dialogue,owner,d,action)
     if action=="K3_LONG":return replay(dialogue,owner,d,action)
     if action in ("K4_LONG","M16"):
