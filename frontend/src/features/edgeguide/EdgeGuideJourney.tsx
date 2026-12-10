@@ -78,7 +78,7 @@ async function gateway<T>(path: string, key: string, line?: string): Promise<T> 
 }
 
 export default function EdgeGuideJourney() {
-  const id = decodeURIComponent(window.location.pathname.split("/")[2] || "");
+  const id = (window.location.pathname.split("/")[2] || "");
   const [bearer, setBearer] = useState(readTravelerBearer);
   const [view, setView] = useState<View | null>(null);
   const [loadError, setLoadError] = useState("");
