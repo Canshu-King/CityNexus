@@ -57,6 +57,7 @@ static esp_err_t speech_play(const uint8_t *samples,unsigned count) {
 void eg_voice_command(const char *s) {
     if(!strcmp(s,"VOICE?")){puts("VOICE 1 PCM_U8_8KHZ");return;}
     if(eg_rec_active()){puts("VOICE BUSY");return;}
+    if(!strcmp(s,"VOICE ABORT")){speech_size=0;speech_used=0;puts("VOICE ABORTED");return;}
     if(!strcmp(s,"VOICE CACHE?")){
         printf("VOICE CACHE %u %08x\n",greeting_size,(unsigned)greeting_hash);return;
     }
