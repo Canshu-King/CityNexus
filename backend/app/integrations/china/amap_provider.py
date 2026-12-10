@@ -325,6 +325,34 @@ class AmapClient:
         places = self._parse_places(rows, result_limit, requested_adcode=normalized_adcode)
         return {**_base_result("ok", None, http_status), "places": places}
 
+    def reverse(self, latitude: float, longitude: float) -> dict[str, Any]:
+        """Resolve a verified GCJ02 point's administrative city, not a guessed citycode."""
+        pair = _coordinate_pair((latitude, longitude))
+        if pair is None:
+            return {**_base_result("error", "AMAP_INVALID_COORDINATE", None), "region": None}
+        lat, lon = pair
+        payload, status, error = self._request("/v3/geocode/regeo", {
+            "location": f"{lon:.6f},{lat:.6f}", "extensions": "base",
+        })
+        if error:
+            return {**_base_result("error", error, status), "region": None}
+        rg = payload.get("regeocode")
+        comp = rg.get("addressComponent") if isinstance(rg, dict) else None
+        if not isinstance(comp, dict):
+            return {**_base_result("error", "AMAP_INVALID_RESPONSE", status), "region": None}
+        city = _text(comp.get("city"), maximum=100)
+        province = _text(comp.get("province"), maximum=100)
+        if not city and province in ("北京市","天津市","上海市","重庆市"):
+            city = province
+        code = _text(comp.get("citycode"), maximum=12)
+        if not city or not code or not _CITY_CODE_RE.fullmatch(code):
+            return {**_base_result("error", "AMAP_INVALID_RESPONSE", status), "region": None}
+        return {**_base_result("ok", None, status), "region": {
+            "city": city, "province": province, "citycode": code,
+            "district": _text(comp.get("district"), maximum=100),
+            "adcode": _adcode(comp.get("adcode")) if comp.get("adcode") else None,
+        }}
+
     def walking(
         self,
         origin: tuple[float, float],
