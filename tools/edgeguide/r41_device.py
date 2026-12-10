@@ -1,16 +1,23 @@
 """Exclusive COM owner for R4.1; actual PIC wake events and mic/compass RPC."""
 import base64
 import json
+import os
 import secrets
 import struct
 import threading
 import time
 
 from voice_bridge import serial
+from serial_lines import SerialLines
 
 class DeviceIO:
     def __init__(self,port):
         self.port=port
+        self.usb_baud=int(os.environ.get('EDGEGUIDE_R42_USB_BAUD','115200'))
+        if self.usb_baud not in (115200,230400,460800,921600):raise ValueError('unsupported USB baud')
+        self.lines=SerialLines()
+        self.capabilities=None
+        self.last_keyword_metrics=None
         self.lock=threading.RLock()
         self.io_turn=threading.Lock()
         self.s=None
@@ -22,28 +29,33 @@ class DeviceIO:
     def connect(self):
         if self.s and self.s.is_open:return self.s
         if time.monotonic()<self.next_retry:raise RuntimeError('设备正在重连')
-        s=serial.Serial(None,115200,timeout=.1,write_timeout=2)
+        s=serial.Serial(None,self.usb_baud,timeout=.1,write_timeout=2)
         s.port=self.port;s.dtr=False;s.rts=False
         try:s.open()
         except serial.SerialException:
             self.next_retry=time.monotonic()+3
             raise
+        self.lines.reset()
+        self.capabilities=None
         self.s=s
         return s
 
     def close(self):
         if self.s:self.s.close()
         self.s=None
+        self.lines.reset()
+        self.capabilities=None
         self.next_retry=time.monotonic()+1
 
     def line(self):
-        raw=self.connect().readline(2500)
-        if not raw:return '',None
+        s=self.connect()
+        raw=self.lines.feed(s.readline(2500))
+        if raw is None:return '',None
         text=raw.decode('utf8','replace').strip()
         if not text.startswith('{'):return text,None
         try:p=json.loads(text)
         except ValueError:return '',None
-        if p.get('v')!=1:return '',None
+        if not isinstance(p,dict) or p.get('v')!=1:return '',None
         if p.get('type')=='event' and p.get('action')=='WAKE' and p.get('source')=='pic':
             key=p.get('id')
             if key and key not in self.wake_ids:
@@ -114,10 +126,11 @@ class DeviceIO:
                 if state.get('rate')!=16000 or state.get('format')!='pcm_s16le' or not isinstance(n,int) or not 8000<=n<=128000 or n%2:
                     raise RuntimeError('录音规格无效')
                 data=bytearray()
+                limit=self.chunk_limit()
                 while valid() and len(data)<n:
-                    msg=self.get('record_chunk','record_chunk',id=key,offset=len(data))
+                    msg=self.get('record_chunk','record_chunk',id=key,offset=len(data),limit=limit)
                     part=base64.b64decode(msg['data_b64'],validate=True)
-                    if msg.get('offset')!=len(data) or not 0<len(part)<=768 or msg.get('bytes')!=len(part) or len(data)+len(part)>n:
+                    if msg.get('offset')!=len(data) or not 0<len(part)<=limit or msg.get('bytes')!=len(part) or len(data)+len(part)>n:
                         raise RuntimeError('录音块偏移、长度不一致')
                     data.extend(part)
                 if len(data)!=n or not valid():return None
@@ -126,14 +139,27 @@ class DeviceIO:
                 try:self.send(json.dumps({'v':1,'type':'record_release','id':key}))
                 except Exception:pass
 
-    def keyword_ready(self):
+    def get_caps(self):
         with self.lock:
-            return self.get('get_capabilities','capabilities').get('board_vad') is True
+            self.connect()
+            if self.capabilities is None:
+                self.capabilities=self.get('get_capabilities','capabilities')
+            return self.capabilities
+
+    def chunk_limit(self):
+        caps=self.get_caps()
+        return 1536 if caps.get('record_chunk_max')==1536 else 768
+
+    def keyword_ready(self):
+        return self.get_caps().get('board_vad') is True
 
     def record_keyword(self,valid):
         with self.io_turn:
             if not valid():return None
             key=secrets.token_hex(6)
+            self.last_keyword_metrics=None
+            started=time.monotonic()
+            limit=self.chunk_limit()
             def rpc(kind,want,**kw):
                 with self.lock:return self.get(kind,want,id=key,**kw)
             try:
@@ -150,14 +176,17 @@ class DeviceIO:
                 n=v.get('bytes')
                 if v.get('rate')!=8000 or v.get('format')!='pcm_s16le' or type(n) is not int or not 2400<=n<=41600 or n%2:
                     raise RuntimeError('板载待机音频格式无效')
-                data=bytearray()
+                ready_at=time.monotonic()
+                data=bytearray();chunks=0
                 while valid() and len(data)<n:
-                    block=rpc('record_chunk','record_chunk',offset=len(data))
+                    block=rpc('record_chunk','record_chunk',offset=len(data),limit=limit)
                     b=base64.b64decode(block['data_b64'],validate=True)
-                    if block.get('offset')!=len(data) or block.get('bytes')!=len(b) or not 0<len(b)<=768 or len(data)+len(b)>n:
+                    if block.get('offset')!=len(data) or block.get('bytes')!=len(b) or not 0<len(b)<=limit or len(data)+len(b)>n:
                         raise RuntimeError('待机音频块无效')
-                    data.extend(b)
+                    data.extend(b);chunks+=1
                 if len(data)!=n or not valid():return None
+                done=time.monotonic()
+                self.last_keyword_metrics={'usb_baud':self.usb_baud,'bytes':n,'chunks':chunks,'wait_capture_ms':round((ready_at-started)*1000),'download_ms':round((done-ready_at)*1000)}
                 return [v/32768 for (v,) in struct.iter_unpack('<h',data) for _ in range(2)]
             finally:
                 try:
@@ -167,6 +196,56 @@ class DeviceIO:
                         if rpc('record_status','record_status').get('state')!='recording':break
                         time.sleep(.045)
                 except Exception:pass
+
+    def _expect_voice(self,wanted,timeout=3):
+        until=time.monotonic()+timeout
+        while time.monotonic()<until:
+            txt,_=self.line()
+            if txt==wanted:return
+            if txt.startswith('VOICE '):raise RuntimeError(txt)
+        raise RuntimeError('板端未确认音频操作')
+
+    def _upload(self,data,h,valid):
+        self.send(f'VOICE BEGIN {len(data)} {h:08x}')
+        self._expect_voice('VOICE READY')
+        for i in range(0,len(data),600):
+            if not valid():return False
+            chunk=data[i:i+600]
+            self.send('VOICE DATA '+chunk.hex())
+            self._expect_voice(f'VOICE GOT {i+len(chunk)}')
+        return valid()
+
+    def preload_greeting(self,data,h):
+        if not 0<len(data)<=24000:return False
+        with self.io_turn,self.lock:
+            if self.get_caps().get('greeting_cache') is not True:return False
+            if not self._upload(data,h,lambda:True):return False
+            self.send('VOICE CACHE')
+            self._expect_voice(f'VOICE CACHE {len(data)} {h:08x}')
+            return True
+
+    def play_greeting(self,data,h,began,valid):
+        # False means no playback was initiated: safe to use the old upload path.
+        # Once GREET is sent, any failure propagates, preventing duplicate speech.
+        with self.io_turn,self.lock:
+            if not valid():return None
+            if self.get_caps().get('greeting_cache') is not True:return False
+            self.send('VOICE CACHE?')
+            until=time.monotonic()+2
+            match=False
+            while time.monotonic()<until:
+                txt,_=self.line()
+                if txt.startswith('VOICE CACHE '):
+                    match=txt==f'VOICE CACHE {len(data)} {h:08x}'
+                    break
+                if txt.startswith('VOICE '):raise RuntimeError(txt)
+            if not match:return False
+            if not valid():return None
+            self.send('VOICE GREET')
+            self._expect_voice(f'VOICE PLAYING {len(data)}')
+            if began:began()
+            self._expect_voice('VOICE DONE ESP_OK',len(data)/8000+3)
+            return {'samples':len(data),'elapsed_audio_s':round(len(data)/8000,2),'board':'VOICE DONE ESP_OK','cached':True}
 
     def play(self,data,h,began,valid):
         with self.io_turn,self.lock:
