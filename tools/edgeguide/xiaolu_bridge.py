@@ -161,9 +161,10 @@ def run_turn(dialogue,owner,d,g,q):
             window=None
             if d.get('private_lease') and dialogue.journey_read:
                 current=dialogue.journey_read(owner,'最迟出发')
-                if current:window=current.get('return_window') or {}
-                if not valid():raise Cancelled()
-                emit('JOURNEY_CONTEXT',message=current['text'],evidence=current['evidence'],journey_path=current['journey_path'])
+                if current:
+                    window=current.get('return_window') or {}
+                    if not valid():raise Cancelled()
+                    emit('JOURNEY_CONTEXT',message=current['text'],evidence=current['evidence'],journey_path=current['journey_path'])
             deadline,protection=effective_return(target,datetime.now(CHINA),window)
             result=dialogue.agent_outing(term,owner,deadline.isoformat(),mode,stay,valid)
             if not valid():raise Cancelled()
@@ -206,7 +207,19 @@ def run_turn(dialogue,owner,d,g,q):
                                   reasoning=bool(d.get('show_reasoning')),preferred=d.get('preferred_mode'),selected=selected)
     except Cancelled:return None
     except ModelUnavailable as ex:
-        result=finish(STATUS_MESSAGES.get(ex.code,'模型暂不可用。你可以稍后继续同一任务。'))
+        # A provider outage must not disable an explicit local route or device command.
+        from dialogue import WHERE_AM_I, EXPLICIT, ETA, DEVICE_DIRECTION, nearby_category
+        simple=(WHERE_AM_I.fullmatch(q) or EXPLICIT.search(q) or ETA.fullmatch(q)
+                or DEVICE_DIRECTION.search(q) or nearby_category(q))
+        if simple and not selected and valid():
+            emit('AGENT_FALLBACK',message='模型暂未响应，直接执行可确定的本地工具')
+            try:local=dialogue.solve_legacy(owner,d,g,q)
+            except Exception:local=None
+            if local:
+                if d.get('previous'):s['task']={'last_local_route':dict(d['previous'])}
+                result=finish(local)
+            else:result=finish(STATUS_MESSAGES.get(ex.code,'本轮暂未得到结果，可以继续原任务。'))
+        else:result=finish(STATUS_MESSAGES.get(ex.code,'模型暂不可用。你可以稍后继续同一任务。'))
     if not valid():return None
     if result.get('choice'):
         choice=result['choice']
