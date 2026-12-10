@@ -2,7 +2,23 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
 
+import type { ProxyOptions } from "vite";
+
 const isStorybook = Boolean(process.env.STORYBOOK);
+// Opt-in local hardware transport. Keep disabled on public deployments.
+const gatewayPort = Number(process.env.CITYNEXUS_EDGEGUIDE_GATEWAY_PORT ?? 0);
+const edgeGuideProxy: Record<string, ProxyOptions> = Number.isInteger(gatewayPort) && gatewayPort > 0 && gatewayPort <= 65535 ? {
+  "/api/edgeguide": {
+    target: "http://127.0.0.1:" + gatewayPort,
+    changeOrigin: false,
+    configure(proxy) {
+      proxy.on("proxyReq", req => {
+        req.removeHeader("authorization");
+        req.removeHeader("cookie");
+      });
+    },
+  },
+} : {};
 /* A4-1: every runtime cache name carries a version, so a strategy change cannot leave the
    previous graph's entries behind under the same name.  An old `citynexus-static` entry is
    exactly how a rebuilt bundle keeps answering with its predecessor's bytes. */
@@ -128,6 +144,7 @@ export default defineConfig({
   ],
   server: {
     proxy: {
+      ...edgeGuideProxy,
       "/api/v1": {
         target: `http://127.0.0.1:${Number(process.env.CITYNEXUS_BACKEND_PORT ?? 8000)}`,
         changeOrigin: false,
@@ -139,6 +156,7 @@ export default defineConfig({
      be evidenced against a dev server -- which is not the thing that ships. */
   preview: {
     proxy: {
+      ...edgeGuideProxy,
       "/api/v1": {
         target: `http://127.0.0.1:${Number(process.env.CITYNEXUS_BACKEND_PORT ?? 8000)}`,
         changeOrigin: false,
