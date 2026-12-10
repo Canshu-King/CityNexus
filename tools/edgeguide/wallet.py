@@ -121,40 +121,49 @@ def setup_dialogue():
     if dep:sys.path.append(dep)
     fallback=os.environ.get("EDGEGUIDE_VOSK_DEPS")
     if fallback:sys.path.append(fallback)
-    from dialogue import BOARD_GREETING, Dialogue, OfflineASR
-    from functools import lru_cache
+    from dialogue import Dialogue, OfflineASR
     is_device=os.environ.get('EDGEGUIDE_R41_DEVICE')=='1'
     device=None
     speak=None
     prepare_greeting=None
     if a.voice_port:
-        from voice_bridge import synthesize,playback
+        from voice_bridge import synthesize_with_info,playback
         if is_device:
             from r41_device import DeviceIO
             device=DeviceIO(a.voice_port)
-        greeting_text=BOARD_GREETING
-        @lru_cache(maxsize=1)
+        from tts_provider import GREETING
+        greeting_lock=threading.Lock()
+        greeting_clip=None
         def greeting_audio():
-            clip=synthesize(greeting_text)
-            h=2166136261
-            for n in clip:h=((h^n)*16777619)&0xffffffff
-            return clip,h
+            nonlocal greeting_clip
+            with greeting_lock:
+                if greeting_clip is not None:return greeting_clip
+                clip=synthesize_with_info(GREETING)
+                # Do not cache a transient local model failure for the whole process.
+                h=2166136261
+                for n in clip.data:h=((h^n)*16777619)&0xffffffff
+                result=(clip,h)
+                if not clip.fallback:greeting_clip=result
+                return result
         def prepare_greeting(valid):
             if not device or not valid():return False
             if device.get_caps().get('greeting_cache') is not True:return False
             clip,h=greeting_audio()
-            return device.preload_greeting(clip,h,valid)
+            if clip.fallback:return False
+            return device.preload_greeting(clip.data,h,valid)
         def board_speak(text,began,valid):
             if not valid():return
-            if text==greeting_text:
+            if text==GREETING:
                 clip,h=greeting_audio()
                 if not valid():return
-                if device:
-                    result=device.play_greeting(clip,h,began,valid)
-                    if result is not False:return result
-            else:clip=synthesize(text)
+                if device and not clip.fallback:
+                    result=device.play_greeting(clip.data,h,began,valid)
+                    if result is not False:
+                        return {**result,'tts':clip.info()} if result else None
+            else:clip=synthesize_with_info(text)
             if not valid():return
-            return playback(clip,a.voice_port,began=began,valid=valid,device=device)
+            result=playback(clip.data,a.voice_port,began=began,valid=valid,device=device)
+            return {**result,'tts':clip.info()} if result else None
         speak=board_speak
     d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
         speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL')),
