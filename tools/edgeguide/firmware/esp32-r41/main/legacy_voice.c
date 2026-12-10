@@ -12,6 +12,11 @@ static uint8_t speech_buf[64000];
 static unsigned speech_size, speech_used;
 static uint32_t speech_checksum;
 static int64_t speech_until;
+/* RAM-only fixed greeting, independent of the normal speech upload buffer. */
+#define GREETING_MAX 24000u
+static uint8_t greeting_buf[GREETING_MAX];
+static unsigned greeting_size;
+static uint32_t greeting_hash;
 static unsigned speech_hash(void) {
     uint32_t h=2166136261u;
     for(unsigned i=0;i<speech_used;i++) h=(h^speech_buf[i])*16777619u;
@@ -22,7 +27,7 @@ static int speech_nibble(char c) {
     if(c>='a'&&c<='f')return c-'a'+10;
     return -1;
 }
-static esp_err_t speech_play(void) {
+static esp_err_t speech_play(const uint8_t *samples,unsigned count) {
     esp_err_t e;
     if(!speech_out) {
         i2s_chan_config_t ch=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1,I2S_ROLE_MASTER);
@@ -36,9 +41,9 @@ static esp_err_t speech_play(void) {
     }
     e=i2s_channel_enable(speech_out);if(e!=ESP_OK)return e;
     int16_t pcm[320];
-    for(unsigned off=0;off<speech_size+480;off+=80){
+    for(unsigned off=0;off<count+480;off+=80){
         for(unsigned j=0;j<80;j++){
-            int16_t v=off+j<speech_size?((int)speech_buf[off+j]-128)*80:0;
+            int16_t v=off+j<count?((int)samples[off+j]-128)*80:0;
             pcm[4*j]=pcm[4*j+1]=pcm[4*j+2]=pcm[4*j+3]=v;
         }
         size_t n=0;
@@ -52,6 +57,16 @@ static esp_err_t speech_play(void) {
 void eg_voice_command(const char *s) {
     if(!strcmp(s,"VOICE?")){puts("VOICE 1 PCM_U8_8KHZ");return;}
     if(eg_rec_active()){puts("VOICE BUSY");return;}
+    if(!strcmp(s,"VOICE CACHE?")){
+        printf("VOICE CACHE %u %08x\n",greeting_size,(unsigned)greeting_hash);return;
+    }
+    if(!strcmp(s,"VOICE GREET")){
+        if(!greeting_size){puts("VOICE CACHE_MISS");return;}
+        if(eg_voice_has_buffer()){puts("VOICE BUSY");return;}
+        printf("VOICE PLAYING %u\n",greeting_size);
+        esp_err_t e=speech_play(greeting_buf,greeting_size);
+        printf("VOICE DONE %s\n",esp_err_to_name(e));return;
+    }
     if(!strncmp(s,"VOICE BEGIN ",12)){
         unsigned n=0,h=0;char tail;
         if(sscanf(s+12,"%u %x %c",&n,&h,&tail)!=2||!n||n>sizeof(speech_buf)){puts("VOICE BAD_SIZE");return;}
@@ -69,10 +84,16 @@ void eg_voice_command(const char *s) {
         }
         speech_until=ms()+5000;printf("VOICE GOT %u\n",speech_used);return;
     }
+    if(!strcmp(s,"VOICE CACHE")){
+        if(speech_size!=speech_used||speech_hash()!=speech_checksum||speech_size>GREETING_MAX){speech_size=0;puts("VOICE CACHE_INVALID");return;}
+        memcpy(greeting_buf,speech_buf,speech_size);
+        greeting_size=speech_size;greeting_hash=speech_checksum;speech_size=0;
+        printf("VOICE CACHE %u %08x\n",greeting_size,(unsigned)greeting_hash);return;
+    }
     if(!strcmp(s,"VOICE PLAY")){
         if(speech_size!=speech_used||speech_hash()!=speech_checksum){speech_size=0;puts("VOICE CHECKSUM");return;}
         printf("VOICE PLAYING %u\n",speech_size);
-        esp_err_t e=speech_play();speech_size=0;
+        esp_err_t e=speech_play(speech_buf,speech_size);speech_size=0;
         printf("VOICE DONE %s\n",esp_err_to_name(e));return;
     }
     puts("VOICE BAD_COMMAND");
