@@ -18,6 +18,7 @@ QUESTIONS = {
     "deadline": re.compile(r"最(?:晚|迟)出发|(?:什么|啥)时候(?:出发|走)|几点(?:出发|走)|多久(?:必须|需要|该)出发|还来得及|剩余时间|还能(?:玩|逛)多久"),
     "commitments": re.compile(r"重要(?:安排|预约)|受保护|(?:必须|需要)保留的(?:安排|预约)|(?:后面|下一个|还有|我的|查看)(?:的)?预约"),
     "replans": re.compile(r"(?:查看|有没有)(?:重规划|调整|改线)方案|已有(?:重规划|调整)方案|有哪些(?:重规划|调整)建议"),
+    "guardian": re.compile(r"行程守护状态|查看行程风险|行程有没有风险|查看行程异常"),
 }
 MUTATION = re.compile(r"取消预约|改签|付款|接受方案|确认重规划|修改预约|重新安排|重新规划|重排行程|调整行程|帮我改")
 
@@ -250,5 +251,21 @@ class JourneyReadClient:
                         raise
                     raise JourneyUnavailable("CityNexus 行程接口当前不可用") from None
             ctx = resolve_context(get_json, journey_id)
+            if kind == "guardian":
+                stream=get_json("/journeys/"+quote(ctx["journey_id"],safe="")+"/guardian/stream")
+                if not isinstance(stream,dict) or stream.get("journey_id")!=ctx["journey_id"]:
+                    raise JourneyUnavailable("守护状态与当前行程不匹配")
+                counts=stream.get("counts")
+                if not isinstance(counts,dict) or type(counts.get("open_events")) is not int or counts["open_events"]<0:
+                    raise JourneyUnavailable("没有有效的守护事件统计")
+                status=stream.get("status")
+                if status=="WATCH_NOT_RUNNING":
+                    text="当前行程的守护服务未运行，暂时无法确认实时风险。"
+                elif status=="HAS_EVENTS":
+                    text=f"CityNexus 守护记录中有{counts['open_events']}项未关闭事件。请在原行程查看详情。"
+                else:raise JourneyUnavailable("未知守护状态")
+                return {"text":text,"evidence":{"source":"CityNexus Guardian Stream","kind":"guardian",
+                         "journey_id":ctx["journey_id"],"plan_id":ctx["plan_id"],"snapshot_at":ctx["snapshot_at"]},
+                        "journey_path":"/v8/"+ctx["journey_id"]}
             proposals = existing_replans(get_json, ctx) if kind == "replans" else None
             return answer_context(kind, ctx, proposals)
