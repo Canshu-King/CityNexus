@@ -206,6 +206,7 @@ class DeviceIO:
         raise RuntimeError('板端未确认音频操作')
 
     def _upload(self,data,h,valid):
+        if not valid():return False
         self.send(f'VOICE BEGIN {len(data)} {h:08x}')
         self._expect_voice('VOICE READY')
         for i in range(0,len(data),600):
@@ -215,14 +216,24 @@ class DeviceIO:
             self._expect_voice(f'VOICE GOT {i+len(chunk)}')
         return valid()
 
-    def preload_greeting(self,data,h):
-        if not 0<len(data)<=24000:return False
+    def preload_greeting(self,data,h,valid=lambda:True):
+        if not 0<len(data)<=24000 or not valid():return False
         with self.io_turn,self.lock:
-            if self.get_caps().get('greeting_cache') is not True:return False
-            if not self._upload(data,h,lambda:True):return False
-            self.send('VOICE CACHE')
-            self._expect_voice(f'VOICE CACHE {len(data)} {h:08x}')
-            return True
+            if self.get_caps().get('greeting_cache') is not True or not valid():return False
+            committed=False
+            try:
+                if not self._upload(data,h,valid):return False
+                if not valid():return False
+                self.send('VOICE CACHE')
+                self._expect_voice(f'VOICE CACHE {len(data)} {h:08x}')
+                committed=True
+                return True
+            finally:
+                if not committed:
+                    try:
+                        self.send('VOICE ABORT')
+                        self._expect_voice('VOICE ABORTED')
+                    except Exception:pass
 
     def play_greeting(self,data,h,began,valid):
         # False means no playback was initiated: safe to use the old upload path.
