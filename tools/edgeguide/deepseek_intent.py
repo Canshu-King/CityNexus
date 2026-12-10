@@ -80,6 +80,8 @@ def parse_intent(body):
                 result['origin'] = m[1]
         return result
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401,403) and "login expired" in exc.response.text[:4096].lower():
+            raise RuntimeError("Qoder gateway login expired.") from None
         raise RuntimeError("DeepSeek gateway request failed. Use manual search.") from None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
         raise RuntimeError("DeepSeek could not read the request. Try manual search.") from None

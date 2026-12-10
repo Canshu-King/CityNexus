@@ -73,7 +73,7 @@ e('ai').onclick=async()=>{
     if(p.mode)e('mode').value=p.mode;
     showStatus('已提取地点。核对后点击「查找起点和目的地」。');
     e('destination').focus();
-  }catch(x){if(run===lookup){const wait=x.message.match(/retry in (\d+) seconds/);showStatus(wait?'DeepSeek 仍在限流，可在 '+wait[1]+' 秒后再试，原句已保留。':'DeepSeek 暂未返回可用结果，原句已保留，可直接再试。');}}
+  }catch(x){if(run===lookup){const wait=x.message.match(/retry in (\d+) seconds/);showStatus(wait?'DeepSeek 仍在限流，可在 '+wait[1]+' 秒后再试，原句已保留。':x.message.includes('login expired')?'Qoder 网关登录已过期。请在电脑续登后重试；原句已保留，也可用「找地点」。':'DeepSeek 暂未返回可用结果，原句已保留，可直接再试。');}}
   finally{e('ai').disabled=false;}
 };
 e('quick').onclick=handleRequest;
