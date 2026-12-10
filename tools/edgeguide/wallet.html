@@ -15,7 +15,7 @@ async function readMapInfo(){
     const r=await fetch('map-info',{cache:'no-store'});
     if(!r.ok)throw Error('地图状态不可用');
     mapCaps=await r.json();
-    e('map-info').textContent='地图：'+mapCaps.provider+(mapCaps.city?' · 查询城市 '+mapCaps.city:'')+'（实际查询来源）';
+    e('map-info').textContent='地图：'+mapCaps.provider+(mapCaps.city?' · 查询城市 '+mapCaps.city:'')+(mapCaps.configured?'（查询配置，尚未验证）':'（未配置密钥）');
     e('mode').querySelector('[value=transit]').disabled=!mapCaps.transit;
   }catch{e('map-info').textContent='地图配置状态未知，请重新连接。';}
 }
