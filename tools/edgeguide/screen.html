@@ -9,18 +9,23 @@ h2{font-size:1rem;margin:0 0 .4rem}.summary{justify-content:flex-start;align-ite
 .location-actions{display:flex;gap:8px;flex-wrap:wrap}.location-actions button{margin:0;background:transparent;color:var(--mint);border:1px solid var(--edge);font-size:.86rem}.location-status{font-size:.84rem;margin:.3rem 0 .55rem!important}
 #trace summary{cursor:pointer;min-height:44px;padding:.5rem 0;font-weight:750}#trace-status{font-size:.86rem;color:var(--sub)}.trace-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.12rem .55rem;font-size:.87rem}.trace-note{grid-column:1/-1;color:var(--sub)}.trace-badge{color:var(--mint);font-size:.82rem;font-weight:750;font-variant-numeric:tabular-nums}.trace-row[data-state=failed] .trace-badge{color:var(--amber)}
 #chat summary{cursor:pointer;min-height:44px;font-weight:800;padding:.5rem 0}.chat-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.chat-actions button{margin:0}.chat-actions button.secondary{background:transparent;color:var(--mint);border:1px solid var(--edge)}#chat-log{max-height:22rem;overflow-y:auto;list-style:none;padding:0;margin:0 0 .5rem}.chat-line small{display:block;font-weight:750}.chat-body{white-space:pre-wrap;overflow-wrap:anywhere}.chat-line[data-role=user]{border-left:3px solid var(--mint);padding-left:.65rem}#chat-form{display:grid;gap:8px}#chat-input,#travel-mode{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--edge);padding:8px;min-height:44px;max-width:100%}#chat-controls label{display:flex;align-items:center;gap:8px;min-height:40px}#chat-controls input{width:19px;height:19px}.chat-note{font-size:.83rem;margin:.38rem 0!important;color:var(--sub)}#deepseek-thought{margin-top:10px;border-top:1px solid var(--edge);padding-top:.5rem}#deepseek-thought pre{white-space:pre-wrap;word-break:break-word;max-height:15rem;overflow:auto;font:inherit;font-size:.87rem;margin:.25rem 0}
+
+/* R4.7: quiet instrument panel, actual evidence cards, no decorative telemetry. */
+.agent-panel{border-top:4px solid var(--mint);display:grid;gap:12px}.agent-panel h2{margin:0;font-size:1.2rem}.agent-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.agent-step{font-size:.78rem;font-weight:750;color:var(--mint);font-variant-numeric:tabular-nums}.agent-card{padding:12px 0;border-top:1px dashed var(--edge);display:grid;gap:6px}.agent-card strong{font-size:1.08rem}.agent-metrics{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}.agent-big{font-size:1.75rem;font-weight:800;color:var(--mint);font-variant-numeric:tabular-nums}.agent-sub{font-size:.85rem;color:var(--sub)}.agent-outcome{font-size:.78rem;font-weight:750;color:var(--mint)}.agent-outcome[data-state="no"]{color:var(--amber)}.agent-body{white-space:pre-wrap;overflow-wrap:anywhere}#said{white-space:pre-wrap}#agent-context{font-size:.78rem;color:var(--sub)}
+@media(max-width:370px){.agent-metrics{gap:8px}.agent-big{font-size:1.5rem}}
 </style></head><body><main>
-<header><div><b>小路</b><br><small>EDGEGUIDE / 手机替代屏</small></div><div class="connection" id="connection">正在连接<br>等待状态</div></header>
+<header><div><b>小路</b><br><small>EDGEGUIDE / AGENT TERMINAL · R4.7</small></div><div class="connection" id="connection">正在连接<br>等待状态</div></header>
 <section class="panel lead" aria-labelledby="status"><div class="tag" id="stage">设备状态</div><h1 id="status" aria-live="polite">连接中</h1><p class="desc" id="hint">手机显示小路状态；日常用实体按键操作。</p><button id="bind" hidden>连接实体按键</button><p id="error" class="screen-error" role="status" hidden></p></section>
 <section class="panel" id="route" hidden><div class="tag">本轮路线</div><div class="summary"><strong id="destination"></strong><strong id="route-time"></strong></div><p class="desc" id="route-detail"></p><ol id="steps"></ol></section>
+<section class="panel agent-panel" id="agent-panel" hidden><div class="agent-head"><h2>小路的方案</h2><span id="agent-step" class="agent-step"></span></div><p class="agent-sub" id="agent-summary"></p><div id="agent-cards"></div></section>
 <section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><ol id="choice-list"></ol></section>
 <section class="panel" id="reply" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p></section>
-<details class="panel" id="chat"><summary>打开聊天</summary><p class="chat-note">打字和 PIC 唤醒共用本轮路线。这里可直接问位置、附近、路线和已授权的 CityNexus 行程。</p>
-<ol id="chat-log" role="log" aria-live="polite"></ol><form id="chat-form"><label class="chat-note" for="chat-input">问小路</label><input id="chat-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="例如：从当前位置去津湾广场" minlength="2" maxlength="100" required><div class="chat-actions"><button id="chat-send" type="submit" disabled>发送</button><button id="chat-end" class="secondary" type="button" disabled>结束本轮</button></div></form>
+<details class="panel" id="chat"><summary>打开聊天</summary><p class="chat-note">打字与板载语音共享同一个 Agent、近期上下文和任务。可以直接说「附近找个地方玩，五点前回来」，或「那换坐地铁呢」。</p>
+<ol id="chat-log" role="log" aria-live="polite"></ol><form id="chat-form"><label class="chat-note" for="chat-input">问小路</label><input id="chat-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="例如：从当前位置去津湾广场" minlength="2" maxlength="500" required><div class="chat-actions"><button id="chat-send" type="submit" disabled>发送</button><button id="chat-end" class="secondary" type="button" disabled>结束本轮</button></div></form>
 <p id="chat-status" role="status" class="chat-note"></p><details id="chat-controls"><summary>聊天记录与偏好</summary>
-<label><input id="chat-save" type="checkbox">在本机保留聊天记录</label><label><input id="model-thought" type="checkbox">显示 DeepSeek 返回的思考</label><label for="travel-mode">常用出行方式</label>
+<label><input id="chat-save" type="checkbox">在当前浏览器保留可见聊天记录</label><label><input id="agent-memory" type="checkbox">让小路跨重启记住对话与偏好</label><label><input id="model-thought" type="checkbox">显示 DeepSeek 返回的思考</label><label for="travel-mode">常用出行方式</label>
 <select id="travel-mode"><option value="">不记偏好</option><option value="walk">步行</option><option value="transit">公交／地铁</option><option value="drive">驾车</option></select>
-<p class="chat-note">记录和出行偏好只存当前浏览器，不跨手机同步；思考文本不保存。</p><button id="chat-clear" type="button" class="secondary">清空记录与偏好</button></details></details>
+<p class="chat-note">同一会话会使用最近对话作为模型上下文；开启跨重启记忆后，普通聊天和明确保存的偏好保存在电脑本地，保留最多30天。不保存工具坐标、思考流或私人行程授权内容。</p><button id="chat-clear" type="button" class="secondary">清空记录与偏好</button></details></details>
 <details class="panel" id="trace" open><summary>实时执行 <span id="trace-count" class="tag"></span></summary><p id="trace-status" role="status">开始对话后，这里会显示真实调用和结果。</p><ol id="trace-list"></ol><details id="deepseek-thought" hidden open><summary>DeepSeek 返回的思考</summary><pre id="thought-text"></pre></details></details>
 <section class="panel" aria-labelledby="location-title"><h2 id="location-title">出发定位</h2><p class="desc location-status" id="board-gps">板载 GPS：等待设备状态</p><p class="desc location-status" id="location-status" role="status">未授权。本次定位只用于当前位置路线或附近查询。</p><div class="location-actions"><button id="locate">授权手机定位</button><button id="clear-location" hidden>撤销定位</button></div></section>
 <footer><span id="hw-tip">K1 长按唤醒 · EC11 只用按压，不用旋转</span><a href="/edgeguide-wallet/dialog">调试 / 手动备用</a></footer>
@@ -30,17 +35,17 @@ let seq=0, session='', polling=false, binding=false, armed=false, stage='ready',
 let choices=[],selected=-1, trace=[], locationUntil=0, locationBusy=false, locationGeneration=0, traceTurn=-1;
 function resetTrace(){E('deepseek-thought').hidden=true;E('thought-text').textContent='';trace=[];E('trace-count').textContent='';E('trace-list').replaceChildren();E('trace-status').textContent='等待本轮执行记录。';}
 const CHAT_STORAGE='edgeguide.chat.v1', prefModes=['walk','transit','drive'];
-let chatRows=[], saveChat=false, preferred='', chatBusy=false, chatActive=false, chatSending=false, preferenceSynced=false, lastChatSeq=0;
+let chatRows=[], saveChat=false, rememberAgent=false, preferred='', chatBusy=false, chatActive=false, chatSending=false, preferenceSynced=false, lastChatSeq=0;
 try{
  const s=JSON.parse(localStorage.getItem(CHAT_STORAGE)||'null');
  if(s){
-  saveChat=s.save===true;preferred=prefModes.includes(s.mode)?s.mode:'';
+  saveChat=s.save===true;rememberAgent=s.agentMemory===true;preferred=prefModes.includes(s.mode)?s.mode:'';
   if(saveChat&&Array.isArray(s.rows))chatRows=s.rows.filter(row=>row&&typeof row.id==='string'&&row.id.length<=40&&['user','assistant'].includes(row.role)&&typeof row.text==='string'&&row.text.length<=500).slice(-80);
  }
 }catch{}
-E('chat-save').checked=saveChat;E('travel-mode').value=preferred;
+E('chat-save').checked=saveChat;E('agent-memory').checked=rememberAgent;E('travel-mode').value=preferred;
 function storeChat(){
- try{if(saveChat||preferred)localStorage.setItem(CHAT_STORAGE,JSON.stringify({save:saveChat,mode:preferred,rows:saveChat?chatRows:[]}));else localStorage.removeItem(CHAT_STORAGE);}
+ try{if(saveChat||preferred||rememberAgent)localStorage.setItem(CHAT_STORAGE,JSON.stringify({save:saveChat,agentMemory:rememberAgent,mode:preferred,rows:saveChat?chatRows:[]}));else localStorage.removeItem(CHAT_STORAGE);}
  catch{E('chat-status').textContent='这个浏览器不允许保存记录；本轮仍可聊天。';}
 }
 function renderChat(){
@@ -59,7 +64,7 @@ function chatEvent(x){
 }
 function chatButtons(){E('chat-send').disabled=!live||chatBusy||chatSending;E('chat-end').disabled=!live||!chatActive;}
 async function syncChatPrefs(){
- await api('dialog-chat-preference',{mode:preferred||null,reasoning:E('model-thought').checked});preferenceSynced=true;
+ await api('dialog-chat-preference',{mode:preferred||null,reasoning:E('model-thought').checked,memory:rememberAgent});preferenceSynced=true;
 }
 E('chat-form').onsubmit=async(e)=>{
  e.preventDefault();const q=E('chat-input').value.trim();
@@ -70,10 +75,11 @@ E('chat-form').onsubmit=async(e)=>{
 };
 E('chat-end').onclick=async()=>{try{await api('dialog-stop',{});E('chat-status').textContent='本轮已结束。';}catch(e){E('chat-status').textContent=e.message;}};
 E('chat-save').onchange=()=>{saveChat=E('chat-save').checked;storeChat();};
+E('agent-memory').onchange=async()=>{const old=rememberAgent;rememberAgent=E('agent-memory').checked;preferenceSynced=false;try{if(live)await syncChatPrefs();storeChat();E('chat-status').textContent=rememberAgent?'小路的本地长期记忆已开启。':'长期记忆已关闭。';}catch(x){rememberAgent=old;E('agent-memory').checked=old;storeChat();E('chat-status').textContent=x.message;}};
 E('travel-mode').onchange=()=>{preferred=E('travel-mode').value;storeChat();preferenceSynced=false;if(live)syncChatPrefs().catch(()=>{});};
 E('model-thought').onchange=()=>{preferenceSynced=false;if(!E('model-thought').checked){E('deepseek-thought').hidden=true;E('thought-text').textContent='';}if(live)syncChatPrefs().catch(()=>{});};
 E('chat-clear').onclick=async()=>{
- lastChatSeq=seq;chatRows=[];saveChat=false;preferred='';E('chat-save').checked=false;E('travel-mode').value='';E('model-thought').checked=false;storeChat();renderChat();resetTrace();
+ lastChatSeq=seq;chatRows=[];saveChat=false;rememberAgent=false;preferred='';E('agent-memory').checked=false;E('chat-save').checked=false;E('travel-mode').value='';E('model-thought').checked=false;storeChat();renderChat();resetTrace();
  preferenceSynced=false;try{if(live){await api('dialog-chat-clear',{});preferenceSynced=true;}E('chat-status').textContent='已清空本机记录和偏好。';}catch{E('chat-status').textContent='本机记录已清空；无法连接设备结束当前对话。';}
 };
 renderChat();
@@ -116,26 +122,63 @@ E('clear-location').onclick=async()=>{if(locationBusy)return;try{await api('posi
 function error(message){E('error').textContent=message||'';E('error').hidden=!message;}
 function setStage(next){
  stage=next;
- const labels={ready:['待机','长按 PIC K1，等小路开始听。'],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','请说起点和目的地，或直接问路线。'],working:['正在查询','小路在查路线，请稍候。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点','长按 K1 切换候选，说「第几个」确认。'],done:['对话结束','长按 PIC K1 开始下一轮。']};
+ const labels={ready:['待机','长按 PIC K1，等小路开始听。'],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','说说你想做什么。小路会自己查工具。'],working:['正在行动','小路正在理解、查询并比较方案。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点','长按 K1 切换候选，说「第几个」确认。'],done:['对话结束','长按 PIC K1 开始下一轮。']};
  const value=labels[next]||labels.ready;E('status').textContent=value[0];E('hint').textContent=value[1];
 }
 function clean(){
+ resetAgentCards();
  for(const id of ['route','choices','reply'])E(id).hidden=true;
  for(const id of ['heard','said','destination','route-time','route-detail'])E(id).textContent='';
  E('steps').replaceChildren();E('choice-list').replaceChildren();choices=[];selected=-1;error('');
 }
 function list(id,rows){E(id).replaceChildren(...rows.map((s,i)=>{const n=document.createElement('li');n.textContent=s;if(id==='choice-list'&&i===selected)n.setAttribute('aria-current','true');return n;}));}
+let routeCards=[];
+const modeLabel=m=>({walk:'步行',drive:'驾车',transit:'公交 / 地铁'}[m]||m);
+const timeLabel=s=>{try{return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(s));}catch{return '未确定';}};
+function resetAgentCards(){routeCards=[];E('agent-panel').hidden=true;E('agent-cards').replaceChildren();E('agent-step').textContent='';E('agent-summary').textContent='';}
+function node(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
+function renderRouteOption(x){
+ if(!Number.isFinite(x.minutes))return;
+ const ix=routeCards.findIndex(r=>r.origin===x.origin&&r.destination===x.destination&&r.mode===x.mode);
+ if(ix<0)routeCards.push(x);else routeCards[ix]=x;
+ E('agent-panel').hidden=false;
+ E('agent-summary').textContent=routeCards.length+' 条真实地图路线 · 可继续比较或更换目的地';
+ E('agent-cards').replaceChildren(...routeCards.map(r=>{
+   const c=node('article','agent-card'), title=node('strong','',modeLabel(r.mode)+' · '+r.destination), metrics=node('div','agent-metrics');
+   metrics.append(node('span','agent-big',r.minutes+' 分钟'),node('span','agent-sub',Number.isFinite(r.meters)?r.meters+' 米':''));
+   if(Number.isInteger(r.fare_minor))metrics.append(node('span','agent-sub','约 ¥'+(r.fare_minor/100).toFixed(2)));
+   c.append(title,metrics,node('p','agent-sub',r.origin+' → '+r.destination+' · '+(r.provider||'地图')));
+   if(Array.isArray(r.steps)&&r.steps.length)c.append(node('p','agent-sub',r.steps.slice(0,3).join(' · ')));
+   return c;
+ }));
+}
+function renderOuting(x){
+ E('agent-panel').hidden=false;
+ E('agent-summary').textContent='返回期限 '+timeLabel(x.return_by)+' · '+x.source+' · 预留 '+x.buffer_min+' 分钟';
+ E('agent-cards').replaceChildren(...(x.candidates||[]).map(r=>{
+   const c=node('article','agent-card'), status=node('span','agent-outcome',r.feasible?'符合时间要求':'时间不足');
+   status.dataset.state=r.feasible?'yes':'no';
+   const metrics=node('div','agent-metrics');metrics.append(node('span','agent-big',r.free_min+' 分钟'),node('span','agent-sub','可停留时间'));
+   c.append(node('strong','',r.name),status,metrics,node('p','agent-sub','去程 '+r.out_min+' 分钟 · 返程 '+r.back_min+' 分钟 · 最迟离开 '+timeLabel(r.latest_leave)),node('p','agent-sub',r.address));
+   return c;
+ }));
+ E('agent-cards').append(node('p','agent-sub',x.estimate+(x.failed_candidates?' · '+x.failed_candidates+' 个候选未查到完整往返':'') ));
+}
 function event(x){
  const kind=x.kind;
  chatEvent(x);
- if(Number.isInteger(x.turn)&&x.turn>traceTurn){traceTurn=x.turn;resetTrace();}
+ if(Number.isInteger(x.turn)&&x.turn>traceTurn){traceTurn=x.turn;resetTrace();resetAgentCards();}
  if(kind==='WAKE'){clean();resetTrace();setStage('wake');}
  else if(kind==='TASK_NEEDS_DECISION'&&Array.isArray(x.options)){choices=x.options.slice(0,5);selected=0;E('choices').hidden=false;E('choice-hint').textContent=x.message;list('choice-list',choices);setStage('pick');}
  else if(kind==='CHOICE_FOCUS'){if(choices.length&&Number.isInteger(x.index)&&x.index>=0&&x.index<choices.length){selected=x.index;list('choice-list',choices);setStage('pick');}}
  else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){choices=[];E('choices').hidden=true;setStage('working');}
  else if(kind==='CHAT_READY'){setStage(choices.length?'pick':'ready');}
+ else if(kind==='AGENT_STEP'){E('agent-step').textContent='决策 '+x.step;E('agent-panel').hidden=false;E('agent-summary').textContent='小路根据对话和工具证据决定下一步。';}
+ else if(kind==='AGENT_ROUTE_OPTION'){renderRouteOption(x);}
+ else if(kind==='AGENT_OUTING'){renderOuting(x);}
+ else if(kind==='MEMORY_NOTICE'){E('chat-status').textContent=x.message;}
  else if(kind==='MODEL_REASONING'&&E('model-thought').checked){E('deepseek-thought').hidden=false;E('thought-text').textContent=(E('thought-text').textContent+x.message).slice(0,12000);}
- else if(kind==='MODEL_REASONING_EMPTY'&&E('model-thought').checked){E('deepseek-thought').hidden=false;E('thought-text').textContent='网关没有返回思考内容。';}
+ else if(kind==='MODEL_REASONING_EMPTY'&&E('model-thought').checked){if(!E('thought-text').textContent){E('deepseek-thought').hidden=false;E('thought-text').textContent='本次模型调用没有返回思考文本。';}}
  else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':'listen');}
  else if(['AGENT_WORKING','TRANSCRIBING','TOOL_STARTED'].includes(kind)){setStage('working');}
  else if(kind==='USER_TRANSCRIPT'){E('heard').textContent='你：'+x.message;E('said').textContent='';E('reply').hidden=false;}
@@ -166,7 +209,7 @@ async function poll(){
   const d=await api('dialog-events?after='+seq);
   if(session&&session!==d.id){clean();resetTrace();traceTurn=-1;lastChatSeq=0;if(d.seq<seq){preferenceSynced=false;locationUntil=0;setLocation('服务已重连，需要时重新授权定位。');}setStage('ready');}
   const rebooted=d.seq<seq||(session&&session!==d.id);seq=rebooted?0:d.seq;session=d.id;expireLocation();
-  armed=Boolean(d.armed);live=true;chatBusy=Boolean(d.busy);chatActive=Boolean(d.active);chatButtons();if(!preferenceSynced&&preferred&&!chatSending)syncChatPrefs().catch(()=>{});pinConfirm=Boolean(d.ec11_available);
+  armed=Boolean(d.armed);live=true;chatBusy=Boolean(d.busy);chatActive=Boolean(d.active);chatButtons();if(!preferenceSynced&&!chatSending&&!chatBusy)syncChatPrefs().catch(()=>{});pinConfirm=Boolean(d.ec11_available);
   E('board-gps').textContent='板载 GPS：'+({fixed:'已定位 · 优先使用',acquiring:'模块在线 · 等待卫星定位',no_data:'未收到可用卫星报文',uart_error:'串口未启动',offline:'暂未收到板端状态'}[d.gnss]||'等待设备状态');
   E('connection').textContent=armed?'实体按键已连接':'屏幕已连接 · 按键未绑定';
   E('bind').hidden=armed;E('bind').disabled=binding;
