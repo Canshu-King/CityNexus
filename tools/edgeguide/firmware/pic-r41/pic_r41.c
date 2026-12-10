@@ -47,7 +47,8 @@ static void tick(void) {
 }
 static void outputs(void) {
     uint8_t f=eg_flags(&plan);
-    uint8_t b=0x80u;
+    /* No always-on ready LEDs: active-high L6/RD6 and L7/RD7 stay off. */
+    uint8_t b=0u;
     uint8_t next_buzz_off=(uint8_t)!( (f&EG_RISK) && !(f&EG_MUTED) && subsec<120u );
     if(f&EG_HAS_PLAN) b|=0x01u;
     if(f&EG_PROTECTED) b|=0x02u;
@@ -55,7 +56,7 @@ static void outputs(void) {
     if(f&EG_MUTED) b|=0x08u;
     if(error_led) b|=0x10u;
     if(next_buzz_off!=buzz_off){buzz_off=next_buzz_off;PORTE=0x02u|buzz_off;}
-    PORTD=b;
+    PORTD=(uint8_t)(b&0x3fu);
 }
 static void tx_byte(uint8_t b) {
     uint8_t i;
