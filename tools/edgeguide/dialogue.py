@@ -214,7 +214,7 @@ class Dialogue:
             if g!=d['generation']:return False
             d['seq']+=1
             d['events'].append(dict(seq=d['seq'],turn=d['turn'],ts=time.time(),kind=kind,**args))
-            d['events']=d['events'][-64:]
+            d['events']=d['events'][-256:]
             return True
 
     def state(self,owner,after):
@@ -638,7 +638,8 @@ class Dialogue:
             # Preserve the original local, authorized Journey reader for explicit private questions.
             if d.get('private_lease') and self.journey_read:
                 from journey_voice import question_kind
-                if question_kind(q) is not None:return self.solve_legacy(owner,d,g,q)
+                if question_kind(q) in ('current','next','deadline','commitments','replans','guardian') and len(q)<=18 and not re.search(r'附近|游玩|比较|顺路|然后|再去|能去|出去',q):
+                    return self.solve_legacy(owner,d,g,q)
             from xiaolu_bridge import run_turn
             return run_turn(self,owner,d,g,q)
         return self.solve_legacy(owner,d,g,q)
