@@ -62,6 +62,11 @@ static uint32_t tag_nonce, event_counter, usb_seq, boot_nonce;
 static int64_t next_hello, next_status, wake_seen_at;
 static bool wake_known, poll_is_wake, next_is_wake;
 static uint16_t wake_last;
+/* R4.8: negotiate ordered button events; retain legacy 0x35 K1 polling. */
+static bool keys_known,keys_legacy,poll_is_keys,keys_ack_valid,keys_baseline;
+static uint16_t keys_ack;
+static uint8_t keys_failures;
+static int64_t keys_probe_after;
 
 
 static int64_t now_ms(void) { return esp_timer_get_time()/1000; }
@@ -124,6 +129,19 @@ static void event_confirm(void) {
            boot_nonce,++event_counter);
 }
 
+static void key_state(bool ready,bool matrix,bool overflow) {
+    printf("{\"v\":1,\"type\":\"key_state\",\"ready\":%s,\"matrix\":%s,\"overflow\":%s}\n",
+           ready?"true":"false",matrix?"true":"false",overflow?"true":"false");
+}
+static void key_event(uint8_t code) {
+    static const char *names[]={"","K1_SHORT","K1_LONG","K2_SHORT","K2_LONG",
+        "K3_SHORT","K3_LONG","K4_SHORT","K4_LONG","ALARM_ACK"};
+    const char *action=NULL;char matrix[4];
+    if(code>0&&code<sizeof(names)/sizeof(names[0]))action=names[code];
+    else if(code>=17u&&code<=32u){snprintf(matrix,sizeof(matrix),"M%02u",(unsigned)(code-16u));action=matrix;}
+    if(action)printf("{\"v\":1,\"type\":\"event\",\"id\":\"pickey-%08" PRIx32 "-%" PRIu32 "\",\"source\":\"pic\",\"action\":\"%s\"}\n",
+        boot_nonce,++event_counter,action);
+}
 static void accept_pic(const uint8_t *f) {
     uint8_t n=f[2],type=f[3],seq=f[4];
     const uint8_t *p=f+5;
@@ -140,7 +158,23 @@ static void accept_pic(const uint8_t *f) {
         }
         return;
     }
-    if(type==0x36 && n==2 && pic.awaiting && poll_is_wake && seq==pic.seq) {
+    if(type==0x38 && n==5 && pic.awaiting && poll_is_keys && seq==pic.seq) {
+        uint8_t caps=p[0],overflow=p[1],code=p[4];
+        uint16_t id=(uint16_t)p[2]|((uint16_t)p[3]<<8);
+        if((caps!=1u&&caps!=3u)||overflow>1u||
+           (code>9u&&(code<17u||code>32u))||(code>=17u&&!(caps&2u))||
+           (keys_baseline&&code))return;
+        keys_known=true;keys_legacy=false;keys_failures=0;
+        wake_known=false;
+        key_state(true,(caps&2u)!=0,overflow!=0);
+        if(code){
+            if(!keys_ack_valid||id!=keys_ack)key_event(code);
+            keys_ack=id;keys_ack_valid=true;
+        } else keys_ack_valid=false;
+        pic.awaiting=false;
+        return;
+    }
+    if(type==0x36 && n==2 && pic.awaiting && poll_is_wake && !poll_is_keys && seq==pic.seq) {
         int64_t now=now_ms();
         uint16_t count=(uint16_t)p[0]|(uint16_t)p[1]<<8;
         bool fresh=wake_known&&now-wake_seen_at<3500;
@@ -152,7 +186,7 @@ static void accept_pic(const uint8_t *f) {
         wake_last=count;wake_known=true;wake_seen_at=now;pic.awaiting=false;
         return;
     }
-    if(type!=EG_STATUS || n!=EG_STATUS_LEN || !pic.awaiting || poll_is_wake || seq!=pic.seq) return;
+    if(type!=EG_STATUS || n!=EG_STATUS_LEN || !pic.awaiting || poll_is_wake || poll_is_keys || seq!=pic.seq) return;
     uint32_t tag=eg_read32(p), depart=eg_read32(p+4), next=eg_read32(p+8);
     uint8_t state=p[12],button=p[13];
     if((state&~EG_STATE_MASK) || !!tag != !!(state&EG_STATE_TRIP) ||
@@ -169,6 +203,12 @@ static void poll_pic(void) {
     int64_t now=now_ms();
     if(pic.awaiting && now>=pic.deadline) {
         pic.awaiting=false;
+        if(poll_is_keys){
+            if(!keys_known||++keys_failures>=2u){
+                keys_known=false;keys_ack_valid=false;keys_legacy=true;keys_probe_after=now+15000;
+                wake_known=false;key_state(false,false,false);
+            }
+        }
         if(pic.query_id[0]) { status();reply(pic.query_id,false,"PIC_TIMEOUT",false);pic.query_id[0]=0; }
     }
     if(sync_wait.active) {
@@ -182,7 +222,15 @@ static void poll_pic(void) {
         pic.seq=++sequence;
         poll_is_wake=next_is_wake && !pic.query_id[0];
         next_is_wake=!poll_is_wake;
-        pic.awaiting=send_frame(poll_is_wake?0x35:EG_GET_STATUS,pic.seq,NULL,0);
+        poll_is_keys=poll_is_wake&&(!keys_legacy||now>=keys_probe_after);
+        if(poll_is_keys){
+            uint8_t req[3];
+            keys_baseline=!keys_known;
+            req[0]=keys_baseline?0u:(keys_ack_valid?1u:2u);
+            req[1]=(uint8_t)keys_ack;req[2]=(uint8_t)(keys_ack>>8);
+            pic.awaiting=send_frame(0x37,pic.seq,req,3u);
+            if(!pic.awaiting&&!keys_known){keys_legacy=true;keys_probe_after=now+15000;key_state(false,false,false);}
+        } else pic.awaiting=send_frame(poll_is_wake?0x35:EG_GET_STATUS,pic.seq,NULL,0);
         pic.deadline=now_ms()+PIC_TIMEOUT_MS;
         pic.next_poll=now+350;
         if(!pic.awaiting && pic.query_id[0]) {
@@ -250,6 +298,8 @@ void eg_pic_reset(void){
     memset(&pic,0,sizeof(pic));memset(&sync_wait,0,sizeof(sync_wait));memset(&parser,0,sizeof(parser));
     boot_nonce=esp_random();tag_nonce=esp_random();sequence=(uint8_t)esp_random();
     next_hello=0;next_status=0;wake_seen_at=0;wake_known=false;wake_last=0;poll_is_wake=false;next_is_wake=true;
+    keys_known=keys_legacy=poll_is_keys=keys_ack_valid=keys_baseline=false;
+    keys_ack=0;keys_failures=0;keys_probe_after=0;
 }
 void eg_pic_feed(uint8_t c){if(eg_feed(&parser,c))accept_pic(parser.buf);}
 void eg_pic_tick(void){
