@@ -31,7 +31,7 @@ main{max-width:46rem;height:100dvh;min-height:0;padding:0;gap:0;overflow:hidden;
 @media(max-height:650px){.terminal-head{padding-top:max(8px,env(safe-area-inset-top))}.pages{margin-top:7px}.lead h1{font-size:1.75rem}.terminal-body{padding-top:8px}.terminal-footer{padding-top:6px}.keycap{padding:3px}}
 @media(min-width:600px){main{border-left:1px solid var(--edge);border-right:1px solid var(--edge)}.terminal-body{padding:18px 24px}.terminal-head,.terminal-footer{padding-left:24px;padding-right:24px}}
 </style></head><body><main>
-<header class="terminal-head"><div class="headline"><div class="brand"><div class="mark" aria-hidden="true">路</div><div><b>小路</b><small>EDGEGUIDE / 08</small></div></div><div class="connection"><div id="clock">--:--</div><div id="connection">连接中</div></div></div><div class="pages" aria-label="屏幕页面"><span data-indicator="home">对话</span><span data-indicator="route">路线</span><span data-indicator="journey">行程</span><span data-indicator="work">执行</span><span data-indicator="device">仪表</span></div></header><div class="terminal-body" id="terminal-body"><div class="page-top"><h2 id="page-title">对话</h2><small id="page-index">01 / 05</small></div>
+<header class="terminal-head"><div class="headline"><div class="brand"><div class="mark" aria-hidden="true">路</div><div><b>小路</b><small>EDGEGUIDE / 08</small></div></div><div class="connection"><div id="clock">--:--</div><div id="connection">连接中</div></div></div><div class="pages" aria-label="屏幕页面"><span data-indicator="home">对话</span><span data-indicator="route">路线</span><span data-indicator="journey">行程</span><span data-indicator="work">执行</span><span data-indicator="device">仪表</span></div></header><div class="terminal-body" id="terminal-body"><div class="page-top"><h2 id="page-title">对话</h2><small id="page-index">01 / 05</small><small id="live-stage">待机</small></div>
 <section class="panel lead" aria-labelledby="status" data-page="home"><div class="tag" id="stage">设备状态</div><h1 id="status" aria-live="polite">连接中</h1><p class="desc" id="hint">手机显示小路状态；日常用实体按键操作。</p><button id="bind" hidden>连接实体按键</button><p id="error" class="screen-error" role="status" hidden></p></section>
 <section class="panel" id="route-empty" data-page="route"><p class="empty">还没有路线。按 K1 说出目的地。</p></section><section class="panel" id="route" data-page="route" hidden><div class="tag">本轮路线</div><div class="summary"><strong id="destination"></strong><strong id="route-time"></strong></div><p class="desc" id="route-detail"></p><ol id="steps"></ol></section>
 <section class="panel agent-panel" id="agent-panel" data-page="route" hidden><div class="agent-head"><h2>小路的方案</h2><span id="agent-step" class="agent-step"></span></div><p class="agent-sub" id="agent-summary"></p><div id="agent-cards"></div></section>
@@ -141,13 +141,13 @@ function renderTerminal(){
  const keys=Object.keys(pageNames);if(!keys.includes(currentPage))currentPage='home';
  for(const el of document.querySelectorAll('[data-page]'))el.classList.toggle('off-page',el.dataset.page!==currentPage);
  for(const el of document.querySelectorAll('[data-indicator]'))el.setAttribute('aria-current',String(el.dataset.indicator===currentPage));
- E('page-title').textContent=pageNames[currentPage];E('page-index').textContent=String(keys.indexOf(currentPage)+1).padStart(2,'0')+' / 05';
+ if(shownPage!==currentPage){E('terminal-body').scrollTop=0;shownPage=currentPage;}E('live-stage').textContent=E('status').textContent;E('page-title').textContent=pageNames[currentPage];E('page-index').textContent=String(keys.indexOf(currentPage)+1).padStart(2,'0')+' / 05';
  E('terminal-body').dataset.choosing=String(choices.length>0);
  E('route-empty').hidden=!E('route').hidden||!E('agent-panel').hidden;
  E('key-1').textContent=expandedKeys?'听取 / 唤醒':(choices.length?'长按切换':'长按唤醒');
  E('key-2').textContent=expandedKeys?(choices.length?'下一个':'下一页'):'未启用';
  E('key-4').textContent=expandedKeys?(choices.length?'上一个':'上一页'):'未启用';
- E('key-3').textContent=expandedKeys?(choices.length?'确认':({home:'重播',route:'重播',journey:'查询',work:'思考开关',device:'读取'}[currentPage])):'未启用';
+ E('key-3').textContent=expandedKeys?(choices.length?'确认':({home:'重播',route:'重播',journey:'查询',work:'思考开关',device:'读取'}[currentPage])):(pinConfirm&&choices.length?'EC11确认':'未启用');
  E('bind-copy').disabled=binding||armed;
 }
 function tickClock(){E('clock').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());}
@@ -165,7 +165,7 @@ function clean(){
  E('steps').replaceChildren();E('choice-list').replaceChildren();choices=[];selected=-1;error('');
 }
 function list(id,rows){E(id).replaceChildren(...rows.map((s,i)=>{const n=document.createElement('li');n.textContent=s;if(id==='choice-list'&&i===selected)n.setAttribute('aria-current','true');return n;}));}
-let routeCards=[];
+let routeCards=[],shownPage="";
 const modeLabel=m=>({walk:'步行',drive:'驾车',transit:'公交 / 地铁'}[m]||m);
 const timeLabel=s=>{try{return new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(s));}catch{return '未确定';}};
 function resetAgentCards(){routeCards=[];E('agent-panel').hidden=true;E('agent-cards').replaceChildren();E('agent-step').textContent='';E('agent-summary').textContent='';}
@@ -211,7 +211,7 @@ function event(x){
  else if(kind==='AGENT_OUTING'){renderOuting(x);}
  else if(kind==='MEMORY_NOTICE'){E('chat-status').textContent=x.message;}
  else if(kind==='AGENT_FALLBACK'){E('agent-panel').hidden=false;E('agent-summary').textContent=x.message;}
- else if(kind==='MODEL_REASONING'&&E('model-thought').checked){E('deepseek-thought').hidden=false;const pre=E('thought-text');if(pre.dataset.step!==String(x.step||1)){pre.textContent+='\n\n［第 '+(x.step||1)+' 轮］\n';pre.dataset.step=String(x.step||1);}pre.textContent=(pre.textContent+x.message).slice(0,48000);}
+ else if(kind==='MODEL_REASONING'&&E('model-thought').checked){E('deepseek-thought').hidden=false;const pre=E('thought-text');if(pre.dataset.step!==String(x.step||1)){pre.textContent+='\n\n［第 '+(x.step||1)+' 轮］\n';pre.dataset.step=String(x.step||1);}pre.textContent=(pre.textContent+x.message).slice(0,48000);pre.scrollTop=pre.scrollHeight;}
  else if(kind==='MODEL_REASONING_EMPTY'&&E('model-thought').checked){if(!E('thought-text').textContent){E('deepseek-thought').hidden=false;E('thought-text').textContent='本次模型调用没有返回思考文本。';}}
  else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':'listen');}
  else if(['AGENT_WORKING','TRANSCRIBING','TOOL_STARTED'].includes(kind)){setStage('working');}
@@ -224,7 +224,9 @@ function event(x){
    E('destination').textContent=x.destination||'路线';E('route-time').textContent=Number.isFinite(x.minutes)?x.minutes+' 分钟':'';
    E('route-detail').textContent=[x.provider,Number.isFinite(x.meters)?x.meters+' 米':''].filter(Boolean).join(' · ');
    list('steps',Array.isArray(x.steps)?x.steps.slice(0,3):[]);E('route').hidden=false;
- }else if(kind==='JOURNEY_CONTEXT'){E('journey-copy').textContent=x.message||'未返回行程摘要';E('journey-meta').textContent=[x.evidence?.source,x.evidence?.snapshot_at].filter(Boolean).join(' · ')||'CityNexus 实际行程结果';}
+ }else if(kind==='JOURNEY_CONTEXT'||kind==='TERMINAL_JOURNEY'){E('journey-copy').textContent=x.message||'未返回行程摘要';E('journey-meta').textContent=[x.evidence?.source,x.evidence?.snapshot_at].filter(Boolean).join(' · ')||'CityNexus 实际行程结果';}
+ else if(kind==='DEVICE_LOCATION'){setLocation(x.message||'定位暂不可用');}
+ else if(kind==='SCREEN_SCROLL'){const el=E('terminal-body');el.scrollTop+=x.delta*el.clientHeight*.8;}
  else if(kind==='COMPASS_STATE'){E('compass-value').textContent=x.calibrated&&Number.isFinite(x.heading)?Math.round(x.heading)+'° 磁北':'未校准 / 无可靠朝向';}
  else if(kind==='NEARBY_RESULTS'){
    E('destination').textContent=kind==='NEARBY_RESULTS'?'附近'+x.query:'当前行程';E('route-time').textContent='';
@@ -249,7 +251,7 @@ async function poll(){
   const terminal=d.terminal||{},hw=terminal.hardware||{};
   expandedKeys=hw.keys===true;matrixKeys=hw.matrix===true;
   currentPage=pageNames[terminal.page]?terminal.page:currentPage;
-  if(preferenceSynced&&typeof terminal.reasoning==='boolean')E('model-thought').checked=terminal.reasoning;
+  if(preferenceSynced&&typeof terminal.reasoning==='boolean'){E('model-thought').checked=terminal.reasoning;if(!terminal.reasoning)E('deepseek-thought').hidden=true;}
   E('pic-health').textContent=hw.pic_online?'在线':expandedKeys?'按键协议在线':'未确认';
   E('pic-alarm').textContent=hw.pic_online?(hw.alarm?'需要出发':'无当前报警'):'未确认';
   E('keys-health').textContent=expandedKeys?(matrixKeys?'K1–K4 / 矩阵':'K1–K4'):'旧版或未确认';
