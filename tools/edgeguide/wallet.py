@@ -461,7 +461,7 @@ class H(BaseHTTPRequestHandler):
                     return self.answer(403,{'error':'请打开本机语音票夹'})
                 self.connection.settimeout(5)
                 n=int(self.headers.get('Content-Length','0'))
-                if (f=='dialog-chat' and n>1200) or not 0<n<520000 or (f not in ('dialog-submit','dialog-chat','dialog-keyword-chunk') and n>128) or (f=='dialog-keyword-chunk' and n>180200):raise ValueError('请求大小无效')
+                if (f=='dialog-chat' and n>2500) or not 0<n<520000 or (f not in ('dialog-submit','dialog-chat','dialog-keyword-chunk') and n>128) or (f=='dialog-keyword-chunk' and n>180200):raise ValueError('请求大小无效')
                 b=json.loads(self.rfile.read(n))
                 if not isinstance(b,dict):raise ValueError('请求格式无效')
                 if f in ('dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
