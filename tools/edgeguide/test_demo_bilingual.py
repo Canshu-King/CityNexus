@@ -57,7 +57,11 @@ class DemoBilingualTests(unittest.TestCase):
         state["active"]=True
         d.run("screen",state,state["generation"],DEVICE,None,"怎么走")
         self.assertEqual(heard,[("zh","乘地铁。"),("zh","再走五分钟。"),("en","Take the metro, then walk five minutes.")])
-        self.assertTrue(any(e["kind"]=="ASSISTANT_TEXT" and "English:" in e["message"] for e in state["events"]))
+        event=next(e for e in state["events"] if e["kind"]=="ASSISTANT_TEXT" and "English:" in e["message"])
+        from terminal_control import observe
+        state["screen_control"]=True
+        observe(state,"ASSISTANT_TEXT",event)
+        self.assertEqual(state["terminal_reply"],"乘地铁。再走五分钟。")
         heard.clear()
         state["active"]=True
         d.run("screen",state,state["generation"],CHAT_SOURCE,None,"怎么走")

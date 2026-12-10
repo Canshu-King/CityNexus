@@ -383,8 +383,14 @@ def setup_dialogue():
         device.start(d.wake_from_device,button_callback=d.display_button)
     return d
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
-dialog_html=(folder/'dialogue.html').read_bytes() if dialogue else b''
-screen_html=(folder/'screen.html').read_bytes() if dialogue else b''
+def voice_page(name):
+    if not dialogue:return b''
+    data=(folder/name).read_bytes()
+    if getattr(dialogue,'speak_english',None):
+        data=data.replace(b'</head>',b'<meta name="edgeguide-bilingual-demo" content="enabled"></head>',1)
+    return data
+dialog_html=voice_page('dialogue.html')
+screen_html=voice_page('screen.html')
 
 from journey_voice import UUID, JourneyReadClient, JourneyUnavailable
 voice_origin=os.environ.get('EDGEGUIDE_JOURNEY_ORIGIN','')

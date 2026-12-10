@@ -36,6 +36,8 @@ if($env:EDGEGUIDE_MAP_PROVIDER -eq 'amap' -and !$env:CITYNEXUS_AMAP_WEB_KEY -and
 if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyContinue){
  $p=Invoke-WebRequest $voiceUrl -TimeoutSec 3
  if($p.Content -notmatch 'id="subtitles"'){throw 'Port 8769 is occupied by another app.'}
+ $activeBilingual=$p.Content -match 'name="edgeguide-bilingual-demo" content="enabled"'
+ if($activeBilingual -ne [bool]$BilingualDemo){throw 'Running wallet uses a different bilingual mode. Stop only the verified existing wallet and restart with the intended flag.'}
  if($env:EDGEGUIDE_MAP_PROVIDER){
   try{$map=Invoke-RestMethod 'http://127.0.0.1:8769/edgeguide-wallet/map-info' -TimeoutSec 3}catch{throw 'Existing wallet does not expose map configuration; stop the verified old process before restarting.'}
   if($map.mode -ne $env:EDGEGUIDE_MAP_PROVIDER -or ($map.mode -eq 'amap' -and $map.city -ne $env:EDGEGUIDE_AMAP_CITY)){throw 'Running wallet uses different map settings; stop the verified old process and restart.'}
@@ -83,7 +85,10 @@ $job=Start-Process $py -ArgumentList $arg -WorkingDirectory $repo -WindowStyle H
 $ready=$false
 for($i=0;$i -lt 20;$i++){
  if($job.HasExited){break}
- try{if((Invoke-WebRequest $url -TimeoutSec 2).StatusCode -eq 200){$ready=$true;break}}catch{}
+ try{
+  $page=Invoke-WebRequest $url -TimeoutSec 2
+  if($page.StatusCode -eq 200 -and (($page.Content -match 'name="edgeguide-bilingual-demo" content="enabled"') -eq [bool]$BilingualDemo)){$ready=$true;break}
+ }catch{}
  Start-Sleep -Milliseconds 350
 }
 if(!$ready){throw "R4.1 not running; see $state\dialog.err."}

@@ -39,7 +39,7 @@ def observe(d,kind,args):
     elif kind=="JOURNEY_CONTEXT":
         if d.get("terminal_manual_turn")!=d["turn"]:set_page(d,"journey",False)
     elif kind=="ASSISTANT_TEXT" and not args.get("progress") and args.get("message"):
-        d["terminal_reply"]=str(args["message"])[:1000]
+        d["terminal_reply"]=str(args.get("replay_text") or args["message"])[:1000]
         if page(d)=="work" and d.get("terminal_manual_turn")!=d["turn"]:
             set_page(d,"home",False)
     elif kind=="IDLE":
