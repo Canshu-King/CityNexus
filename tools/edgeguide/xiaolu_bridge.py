@@ -91,8 +91,10 @@ def run_turn(dialogue,owner,d,g,q):
     if dialogue.live_position:
         def location(args,s):
             if args:raise ValueError('定位工具不需要参数')
-            loc=dialogue.live_position(owner)
-            return {'ref':'here','source':loc['source'],'summary':'采用'+loc['source']}
+            loc=(dialogue.agent_location or dialogue.live_position)(owner)
+            area=' '.join(filter(None,[loc.get('city'),loc.get('district')]))
+            return {'ref':'here','source':loc['source'],'city':loc.get('city'),'district':loc.get('district'),
+                    'region_error':loc.get('region_error'),'summary':'采用'+loc['source']+(' · '+area if area else '')}
         tools['location']=location
 
     def search(args,s):
