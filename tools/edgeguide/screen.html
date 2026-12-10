@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>小路 · 手机替代屏</title>
+<style>
+:root{color-scheme:light;--bg:#F4F1E9;--panel:#FFFDF7;--fg:#141414;--sub:#4E4C47;--edge:#C9C4B6;--mint:#1F4FD8;--amber:#9C2F1D;font:16px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg)}[hidden]{display:none!important}main{max-width:39rem;margin:auto;min-height:100dvh;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:12px}
+header,.strap,.summary,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}header{border-bottom:3px solid var(--fg);padding-bottom:10px}b{font-size:1.12rem}small,.tag{color:var(--sub);font-size:.81rem}.tag{font-weight:750;letter-spacing:.08em;color:var(--mint)}.connection{text-align:right;color:var(--sub);font-size:.82rem}
+.panel{background:var(--panel);border:1px solid var(--edge);border-radius:3px;padding:14px;overflow-wrap:anywhere}.lead{min-height:9rem;border-top:4px solid var(--mint)}.lead h1{font-size:clamp(1.9rem,9vw,3.4rem);line-height:1.15;margin:.3rem 0 .42rem}.lead p,.panel p{margin:0}.desc{color:var(--sub)}.screen-error{color:var(--amber);font-size:.92rem;margin:.5rem 0 0!important}
+h2{font-size:1rem;margin:0 0 .4rem}.summary{justify-content:flex-start;align-items:baseline;gap:10px;flex-wrap:wrap;margin:.12rem 0 .5rem}.summary strong{font-size:clamp(1.35rem,7vw,2.25rem);line-height:1.2}.summary #route-time{color:var(--mint);font-variant-numeric:tabular-nums}ol{margin:6px 0 0;padding-left:1.5rem}li{padding:.38rem .3rem;border-top:1px solid var(--edge)}li[aria-current=true]{background:#E9EFFF;color:var(--mint);font-weight:750}.last-user{color:var(--sub);margin-bottom:.32rem!important}footer{align-items:flex-start;margin-top:auto;flex-wrap:wrap;padding-top:5px;color:var(--sub);font-size:.82rem}a{color:var(--mint)}button{font:inherit;background:#E4472B;color:#141414;font-weight:750;padding:8px 14px;min-height:44px;border:0;border-radius:3px;cursor:pointer;margin-top:10px}button:disabled{opacity:.65}#hw-tip{max-width:30rem}
+</style></head><body><main>
+<header><div><b>小路</b><br><small>EDGEGUIDE / 手机替代屏</small></div><div class="connection" id="connection">正在连接<br>等待状态</div></header>
+<section class="panel lead" aria-labelledby="status"><div class="tag" id="stage">设备状态</div><h1 id="status" aria-live="polite">连接中</h1><p class="desc" id="hint">手机显示小路状态；日常用实体按键操作。</p><button id="bind" hidden>连接实体按键</button><p id="error" class="screen-error" role="status" hidden></p></section>
+<section class="panel" id="route" hidden><div class="tag">本轮路线</div><div class="summary"><strong id="destination"></strong><strong id="route-time"></strong></div><p class="desc" id="route-detail"></p><ol id="steps"></ol></section>
+<section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><ol id="choice-list"></ol></section>
+<section class="panel" id="reply" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p></section>
+<footer><span id="hw-tip">K1 长按唤醒 · EC11 只用按压，不用旋转</span><a href="/edgeguide-wallet/dialog">调试 / 手动备用</a></footer>
+</main><script>
+const E=id=>document.getElementById(id), root='/edgeguide-wallet/';
+let seq=0, session='', polling=false, binding=false, armed=false, stage='ready', live=false, pinConfirm=false;
+let choices=[],selected=-1;
+function error(message){E('error').textContent=message||'';E('error').hidden=!message;}
+function setStage(next){
+ stage=next;
+ const labels={ready:['待机','长按 PIC K1，等小路开始听。'],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','请说起点和目的地，或直接问路线。'],working:['正在查询','小路在查路线，请稍候。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点','长按 K1 切换候选，说「第几个」确认。'],done:['对话结束','长按 PIC K1 开始下一轮。']};
+ const value=labels[next]||labels.ready;E('status').textContent=value[0];E('hint').textContent=value[1];
+}
+function clean(){
+ for(const id of ['route','choices','reply'])E(id).hidden=true;
+ for(const id of ['heard','said','destination','route-time','route-detail'])E(id).textContent='';
+ E('steps').replaceChildren();E('choice-list').replaceChildren();choices=[];selected=-1;error('');
+}
+function list(id,rows){E(id).replaceChildren(...rows.map((s,i)=>{const n=document.createElement('li');n.textContent=s;if(id==='choice-list'&&i===selected)n.setAttribute('aria-current','true');return n;}));}
+function event(x){
+ const kind=x.kind;
+ if(kind==='WAKE'){clean();setStage('wake');}
+ else if(kind==='TASK_NEEDS_DECISION'&&Array.isArray(x.options)){choices=x.options.slice(0,5);selected=0;E('choices').hidden=false;E('choice-hint').textContent=x.message;list('choice-list',choices);setStage('pick');}
+ else if(kind==='CHOICE_FOCUS'){if(choices.length&&Number.isInteger(x.index)&&x.index>=0&&x.index<choices.length){selected=x.index;list('choice-list',choices);setStage('pick');}}
+ else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){choices=[];E('choices').hidden=true;setStage('working');}
+ else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':'listen');}
+ else if(['AGENT_WORKING','TRANSCRIBING','TOOL_STARTED'].includes(kind)){setStage('working');}
+ else if(kind==='USER_TRANSCRIPT'){E('heard').textContent='你：'+x.message;E('said').textContent='';E('reply').hidden=false;}
+ else if(kind==='ASSISTANT_TEXT'){E('said').textContent='小路：'+x.message;E('reply').hidden=false;}
+ else if(kind==='SPEAKING'){setStage(choices.length?'pick':'talk');}
+ else if(kind==='IDLE'){choices=[];E('choices').hidden=true;setStage('done');}
+ else if(kind==='ERROR'||kind==='AUDIO_UNAVAILABLE'){error(x.message);}
+ else if(kind==='ROUTE'){
+   E('destination').textContent=x.destination||'路线';E('route-time').textContent=Number.isFinite(x.minutes)?x.minutes+' 分钟':'';
+   E('route-detail').textContent=[x.provider,Number.isFinite(x.meters)?x.meters+' 米':''].filter(Boolean).join(' · ');
+   list('steps',Array.isArray(x.steps)?x.steps.slice(0,3):[]);E('route').hidden=false;
+ }else if(kind==='JOURNEY_CONTEXT'||kind==='NEARBY_RESULTS'){
+   E('destination').textContent=kind==='NEARBY_RESULTS'?'附近'+x.query:'当前行程';E('route-time').textContent='';
+   E('route-detail').textContent=kind==='NEARBY_RESULTS'?(x.provider||''):(x.message||'');
+   list('steps',kind==='NEARBY_RESULTS'&&Array.isArray(x.places)?x.places.slice(0,3).map(p=>[p.name,p.locality].filter(Boolean).join(' · ')):[]);
+   E('route').hidden=false;
+ }
+}
+async function api(path,body){
+ const opts={cache:'no-store',signal:AbortSignal.timeout(5000)};
+ if(body!==undefined)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json','X-EdgeGuide':'1'},body:JSON.stringify(body)});
+ const r=await fetch(root+path,opts);const data=await r.json();if(!r.ok)throw Error(data.error||'连接失败');return data;
+}
+async function poll(){
+ if(polling)return;polling=true;
+ try{
+  const d=await api('dialog-events?after='+seq);
+  if(session&&session!==d.id){clean();setStage('ready');}
+  const rebooted=d.seq<seq;seq=rebooted?0:d.seq;session=d.id;
+  armed=Boolean(d.armed);live=true;pinConfirm=Boolean(d.ec11_available);
+  E('connection').textContent=armed?'实体按键已连接':'屏幕已连接 · 按键未绑定';
+  E('bind').hidden=armed;E('bind').disabled=binding;
+  E('hw-tip').textContent=pinConfirm?'PIC K1 长按 · EC11 按压确认':'PIC K1 长按 · EC11 旋转不参与';
+  if(!d.active&&!armed&&!binding){E('status').textContent='连接实体按键';E('hint').textContent='初次连接点一次；之后看屏幕、按板子。';stage='ready';}
+  else if(!d.active&&stage==='ready'&&armed)setStage('ready');
+  for(const x of d.events)event(x);
+ }catch{
+  if(live){clean();live=false;}E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
+ }finally{polling=false;setTimeout(poll,dayDelay());}
+}
+const dayDelay=()=>document.hidden?1400:400;
+E('bind').onclick=async()=>{binding=true;E('bind').disabled=true;error('');try{await api('dialog-screen-arm',{});setStage('ready');}catch(x){error(x.message);}finally{binding=false;E('bind').disabled=false;}};
+poll();
+</script></body></html>

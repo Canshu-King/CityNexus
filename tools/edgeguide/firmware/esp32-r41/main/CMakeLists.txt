@@ -5,3 +5,8 @@ if(NOT EDGEGUIDE_USB_BAUD MATCHES "^(115200|230400|460800|921600)$")
     message(FATAL_ERROR "Unsupported EdgeGuide USB UART0 baud")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE EDGEGUIDE_USB_BAUD=${EDGEGUIDE_USB_BAUD})
+# Opt-in board candidate; the validated baseline never samples the encoder pins.
+option(EDGEGUIDE_EC11_PRESS "Enable only the EC11 SW switch on the verified 3.3V board input" OFF)
+if(EDGEGUIDE_EC11_PRESS)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE EDGEGUIDE_EC11_PRESS=1)
+endif()

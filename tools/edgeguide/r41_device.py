@@ -23,6 +23,8 @@ class DeviceIO:
         self.s=None
         self.on_wake=None
         self.pending_wake=False
+        self.button_callback=None
+        self.pending_buttons=[]
         self.wake_ids=[]
         self.next_retry=0
 
@@ -56,21 +58,25 @@ class DeviceIO:
         try:p=json.loads(text)
         except ValueError:return '',None
         if not isinstance(p,dict) or p.get('v')!=1:return '',None
-        if p.get('type')=='event' and p.get('action')=='WAKE' and p.get('source')=='pic':
+        if p.get('type')=='event' and (p.get('source'),p.get('action')) in (('pic','WAKE'),('ec11','PRESS')):
             key=p.get('id')
-            if key and key not in self.wake_ids:
+            if isinstance(key,str) and 1<=len(key)<=80 and key not in self.wake_ids:
                 self.wake_ids=(self.wake_ids+[key])[-32:]
-                self.pending_wake=True
+                if p['source']=='pic':
+                    self.pending_wake=True
+                else:
+                    self.pending_buttons=(self.pending_buttons+[('ec11','PRESS')])[-8:]
             return '',None
         return text,p
 
-    def start(self,callback):
+    def start(self,callback,button_callback=None):
         self.on_wake=callback
+        self.button_callback=button_callback
         threading.Thread(target=self.listen,daemon=True).start()
 
     def listen(self):
         while True:
-            wake=False
+            wake=False;buttons=[]
             try:
                 with self.lock:
                     try:
@@ -78,12 +84,17 @@ class DeviceIO:
                         if self.pending_wake:
                             self.pending_wake=False
                             wake=True
+                        buttons,self.pending_buttons=self.pending_buttons,[]
                     except (OSError,serial.SerialException):
                         self.close()
             except RuntimeError:time.sleep(.25)
             if wake and self.on_wake:
                 try:self.on_wake('PIC K1 长按')
                 except Exception:pass
+            if self.button_callback:
+                for source,action in buttons:
+                    try:self.button_callback(source,action)
+                    except Exception:pass
             time.sleep(.015)
 
     def send(self,data):

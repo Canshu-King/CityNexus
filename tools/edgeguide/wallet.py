@@ -228,10 +228,11 @@ def setup_dialogue():
         map_city=amap.city if amap else None,
         nearby=nearby if amap else None,
         default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
-    if device:device.start(d.wake_from_device)
+    if device:device.start(d.wake_from_device,button_callback=d.display_button)
     return d
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
 dialog_html=(folder/'dialogue.html').read_bytes() if dialogue else b''
+screen_html=(folder/'screen.html').read_bytes() if dialogue else b''
 
 from journey_voice import UUID, JourneyReadClient, JourneyUnavailable
 voice_origin=os.environ.get('EDGEGUIDE_JOURNEY_ORIGIN','')
@@ -334,10 +335,10 @@ class H(BaseHTTPRequestHandler):
             return self.answer(200,{'bound':True})
     def do_GET(self):
         if self.path==root+'map-info':return self.answer(200,map_info())
-        if dialogue and self.path==root+'dialog':
+        if dialogue and self.path in (root+'dialog',root+'screen'):
             if not self.voice_host_allowed():return self.answer(403,{'error':'仅本机可访问'})
             owner=self.owner()
-            return self.answer(200,cookie=owner or secrets.token_urlsafe(24),html=dialog_html)
+            return self.answer(200,cookie=owner or secrets.token_urlsafe(24),html=screen_html if self.path==root+'screen' else dialog_html)
         if dialogue and self.path.startswith(root+'dialog-events?after='):
             try:
                 owner=self.owner()
@@ -352,7 +353,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
 
-        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk','dialog-board-keyword','dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
+        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-screen-arm','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk','dialog-board-keyword','dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
             try:
                 owner=self.owner()
                 if not owner or not self.voice_host_allowed() or self.headers.get('Origin')!='http://'+self.headers.get('Host',''):
@@ -377,7 +378,10 @@ class H(BaseHTTPRequestHandler):
                     if not dialogue.compass:return self.answer(409,{'error':'未连接 R4.1 罗盘固件'})
                     c=dialogue.compass_status(owner)
                     return self.answer(200,{k:c.get(k) for k in ('chip','heading','x','y','z','calibrated')})
-                if f=='dialog-submit':dialogue.submit(owner,b)
+                if f=='dialog-screen-arm':
+                    if self.headers.get('X-EdgeGuide')!='1':return self.answer(403,{'error':'请从手机替代屏绑定按键'})
+                    dialogue.arm(owner,screen=True)
+                elif f=='dialog-submit':dialogue.submit(owner,b)
                 elif f=='dialog-calibrate':dialogue.run_calibration(owner)
                 elif f=='dialog-audio-mode':dialogue.audio_mode(owner,b)
                 elif f=='dialog-select':dialogue.select(owner,b)

@@ -150,6 +150,7 @@ class Dialogue:
         self.keyword_lock=threading.Lock()
         self.sessions={}
         self.arm_owner=None
+        self.ec11_seen=False
 
     def session(self, owner):
         now=time.monotonic()
@@ -175,9 +176,9 @@ class Dialogue:
         with self.mu:
             d=self.session(owner)
             return {'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
-                'armed':self.arm_owner==owner,'board_keyword':self.board_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
+                'armed':self.arm_owner==owner,'ec11_available':self.ec11_seen,'board_keyword':self.board_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
 
-    def arm(self,owner):
+    def arm(self,owner,*,screen=False):
         if not self.arm_device:raise ValueError("当前未启用新版 PIC 唤醒；可用手动开始")
         with self.mu:
             d=self.session(owner)
@@ -185,6 +186,7 @@ class Dialogue:
                 if time.monotonic()-self.sessions[self.arm_owner]['seen']<30:
                     raise ValueError('设备已绑定到另一个活动窗口')
             self.arm_owner=owner
+            d['screen_control']=screen
         try:self.arm_device()
         except Exception:
             with self.mu:
@@ -299,11 +301,45 @@ class Dialogue:
     def wake_from_device(self,detail='PIC K1'):
         with self.mu:
             owner=self.arm_owner
-            if not owner or owner not in self.sessions or time.monotonic()-self.sessions[owner]['seen']>30:
+            d=self.sessions.get(owner)
+            if not d or time.monotonic()-d['seen']>30:
+                return False
+            if d.get('screen_control') and self.valid(d,d['generation']):
+                pending=d.get('pending')
+                if pending and pending['options']:
+                    current=int(pending.get('focus',0))
+                    pending['focus']=(current+1)%len(pending['options'])
+                    d.pop('queued_screen_press',None)
+                    return self.emit(d,d['generation'],'CHOICE_FOCUS',index=pending['focus'],message='PIC K1 切换候选')
+                if not d['busy'] and self.device_listen:
+                    self.record_one(owner)
+                    return True
                 return False
         try:self.start(owner,source=detail)
         except ValueError:return False
         return True
+
+    def display_button(self,source,action):
+        # Legacy PIC CONFIRM is tied to its own journey tag; never use that
+        # acknowledgement as consent to select a new search result.
+        if (source,action)!=('ec11','PRESS'):
+            return False
+        with self.mu:
+            self.ec11_seen=True
+            owner=self.arm_owner
+            d=self.sessions.get(owner)
+            if not d or not d.get('screen_control') or time.monotonic()-d['seen']>30:
+                return False
+            g=d['generation']
+            pending=d.get('pending')
+            if not pending or not self.valid(d,g):
+                return False
+            payload={'decision':pending['decision'],'index':pending.get('focus',0)}
+            if d['busy']:
+                d['queued_screen_press']=payload
+            else:
+                self.select(owner,payload)
+            return True
 
     def valid(self,d,g):
         with self.mu:
@@ -333,12 +369,19 @@ class Dialogue:
             d['active']=False
             # Existing work owns resources until it unwinds, but may no longer publish or act.
             d['pending']=None
+            d.pop('queued_screen_press',None)
             self.emit(d,d['generation'],'IDLE',message='对话结束')
 
     def finish(self,d,g):
         with self.mu:
             d['busy']=False
-            if self.valid(d,g):self.emit(d,g,'LISTENING',message='可继续下一轮')
+            if self.valid(d,g):
+                queued=d.pop('queued_screen_press',None)
+                pending=d.get('pending')
+                if queued and pending and queued['decision']==pending['decision'] and self.sessions.get(self.arm_owner) is d:
+                    self.select(self.arm_owner,queued)
+                    return
+                self.emit(d,g,'LISTENING',message='可继续下一轮')
 
     def audio_mode(self,owner,body):
         if not self.speak:raise ValueError("未配置喇叭播放")

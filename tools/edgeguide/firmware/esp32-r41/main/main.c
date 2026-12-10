@@ -42,6 +42,39 @@ static uint32_t listen_bytes, listen_edges, listen_beacons;
 static uint8_t win[6], win_n, sent[PING_COUNT+1], seen[PING_COUNT+1];
 static const uint8_t beacon[6]={0xd3,0x6c,0x55,0xaa,0x00,0xff};
 static int64_t ms(void) { return esp_timer_get_time()/1000; }
+#ifdef EDGEGUIDE_EC11_PRESS
+#include "pins.h"
+#include "esp_random.h"
+static bool ec11_ready, ec11_released;
+static int ec11_raw, ec11_stable;
+static int64_t ec11_since;
+static uint32_t ec11_nonce, ec11_counter;
+static void ec11_init(void) {
+    const gpio_config_t cfg={.pin_bit_mask=1ULL<<PIN_ENC_SW,.mode=GPIO_MODE_INPUT,
+      .pull_up_en=GPIO_PULLUP_ENABLE,.pull_down_en=GPIO_PULLDOWN_DISABLE,.intr_type=GPIO_INTR_DISABLE};
+    ec11_ready=gpio_config(&cfg)==ESP_OK;
+    if(!ec11_ready) return;
+    ec11_raw=gpio_get_level(PIN_ENC_SW);
+    ec11_stable=-1;
+    ec11_since=ms();
+    ec11_nonce=esp_random();
+}
+static void ec11_tick(void) {
+    if(!ec11_ready) return;
+    const int raw=gpio_get_level(PIN_ENC_SW);
+    const int64_t now=ms();
+    if(raw!=ec11_raw){ec11_raw=raw;ec11_since=now;return;}
+    if(raw==ec11_stable || now-ec11_since<35) return;
+    ec11_stable=raw;
+    if(raw){ec11_released=true;return;}
+    /* A low line at startup, a held switch, or an A/B edge cannot submit. */
+    if(!ec11_released) return;
+    ec11_released=false;
+    printf("{\"v\":1,\"type\":\"event\",\"id\":\"ec11-%08" PRIx32 "-%" PRIu32 "\",\"source\":\"ec11\",\"action\":\"PRESS\"}\n",
+       ec11_nonce,++ec11_counter);
+}
+#endif
+
 static uint8_t crc8(const uint8_t *p,unsigned n) {
     uint8_t c=0;
     while(n--) {
@@ -404,6 +437,9 @@ void app_main(void) {
     if(!edge_ok) puts("WARN RX edge counter unavailable; raw UART remains usable");
     puts("EdgeGuide UART DIAG D1 READY | V7 | OE=0 | WiFi/peripherals OFF"); command("HELP");
     static char line[2049]; size_t len=0; bool discard=false; eg_sensor_init();
+#ifdef EDGEGUIDE_EC11_PRESS
+    ec11_init();
+#endif
     for(;;) {
         uint8_t b[64]; int n=uart_read_bytes(CON,b,sizeof(b),0);
         for(int i=0;i<n;i++) {
@@ -424,6 +460,9 @@ void app_main(void) {
             }
         }
         eg_sensor_tick();
+#ifdef EDGEGUIDE_EC11_PRESS
+        ec11_tick();
+#endif
         if(business) pic_drain_r41();
         else if(active) { drain(); advance(); }
         else if(oe_hold_until && ms()>=oe_hold_until) { gpio_set_level(OE,0); oe_hold_until=0; printf("OE_GPIO=%d HOLD EXPIRED\n",gpio_get_level(OE)); }

@@ -12,6 +12,7 @@
  [switch]$NewPic,
  [switch]$Quiet,
  [switch]$NoBoard,
+ [switch]$ShowScreen,
  [switch]$NoBrowser
 )
 $ErrorActionPreference='Stop'
@@ -20,7 +21,8 @@ $state=Join-Path $env:LOCALAPPDATA 'CityNexus-EdgeGuide-R41'
 $py=Join-Path $CityNexusHome '.venv\Scripts\python.exe'
 if(!(Test-Path -LiteralPath $py)){throw 'CityNexus Python environment not found.'}
 if($SerialPort -notmatch '^COM[0-9]+$'){throw 'Invalid serial port.'}
-$url='http://127.0.0.1:8769/edgeguide-wallet/dialog'
+$voiceUrl='http://127.0.0.1:8769/edgeguide-wallet/dialog'
+$url=if($ShowScreen){'http://127.0.0.1:8769/edgeguide-wallet/screen'}else{$voiceUrl}
 if($MapProvider){$env:EDGEGUIDE_MAP_PROVIDER=$MapProvider}
 if($AmapCity){$env:EDGEGUIDE_AMAP_CITY=$AmapCity}
 if($env:EDGEGUIDE_MAP_PROVIDER -eq 'amap' -and !$env:EDGEGUIDE_AMAP_CITY){throw 'Specify AmapCity for AMap mode.'}
@@ -30,12 +32,13 @@ if($env:EDGEGUIDE_MAP_PROVIDER -eq 'amap' -and !$env:CITYNEXUS_AMAP_WEB_KEY -and
 }
 
 if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyContinue){
- $p=Invoke-WebRequest $url -TimeoutSec 3
+ $p=Invoke-WebRequest $voiceUrl -TimeoutSec 3
  if($p.Content -notmatch 'id="subtitles"'){throw 'Port 8769 is occupied by another app.'}
  if($env:EDGEGUIDE_MAP_PROVIDER){
   try{$map=Invoke-RestMethod 'http://127.0.0.1:8769/edgeguide-wallet/map-info' -TimeoutSec 3}catch{throw 'Existing wallet does not expose map configuration; stop the verified old process before restarting.'}
   if($map.mode -ne $env:EDGEGUIDE_MAP_PROVIDER -or ($map.mode -eq 'amap' -and $map.city -ne $env:EDGEGUIDE_AMAP_CITY)){throw 'Running wallet uses different map settings; stop the verified old process and restart.'}
  }
+ if($ShowScreen -and (Invoke-WebRequest $url -TimeoutSec 3).Content -notmatch 'dialog-screen-arm'){throw 'The running wallet does not expose the replacement display.'}
  if(!$NoBrowser){Start-Process $url}
  $url; return
 }
