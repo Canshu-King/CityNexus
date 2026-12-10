@@ -403,6 +403,7 @@ class H(BaseHTTPRequestHandler):
             d.pop('private_lease',None)
             d.pop('agent_state',None)
             d.pop('agent_selected',None)
+            d.pop('terminal_reply',None)
             d['previous']={}
             if dialogue.board_owner==owner:dialogue.board_owner=None
             if dialogue.arm_owner==owner:dialogue.arm_owner=None
