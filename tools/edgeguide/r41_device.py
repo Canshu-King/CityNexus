@@ -1,6 +1,7 @@
 """Exclusive COM owner for R4.1; actual PIC wake events and mic/compass RPC."""
 import base64
 import json
+import os
 import secrets
 import struct
 import threading
@@ -12,6 +13,10 @@ from serial_lines import SerialLines
 class DeviceIO:
     def __init__(self,port):
         self.port=port
+        self.usb_baud=int(os.environ.get('EDGEGUIDE_R42_USB_BAUD','115200'))
+        if self.usb_baud not in (115200,230400,460800,921600):
+            raise ValueError('unsupported USB baud')
+        self.last_record_metrics=None
         self.lock=threading.RLock()
         self.s=None
         self.on_wake=None
@@ -23,7 +28,7 @@ class DeviceIO:
     def connect(self):
         if self.s and self.s.is_open:return self.s
         if time.monotonic()<self.next_retry:raise RuntimeError('设备正在重连')
-        s=serial.Serial(None,115200,timeout=.1,write_timeout=2)
+        s=serial.Serial(None,self.usb_baud,timeout=.1,write_timeout=2)
         s.port=self.port;s.dtr=False;s.rts=False
         try:s.open()
         except serial.SerialException:
@@ -105,6 +110,8 @@ class DeviceIO:
     def record(self,valid):
         with self.lock:
             key=secrets.token_hex(6)
+            self.last_record_metrics=None
+            t0=time.monotonic()
             try:
                 self.get('record_start','record_started',id=key,ms=4000)
                 end=time.monotonic()+6
@@ -117,14 +124,19 @@ class DeviceIO:
                 n=state.get('bytes')
                 if state.get('rate')!=16000 or state.get('format')!='pcm_s16le' or not isinstance(n,int) or not 8000<=n<=128000 or n%2:
                     raise RuntimeError('录音规格无效')
+                ready_at=time.monotonic()
                 data=bytearray()
+                chunks=0
                 while valid() and len(data)<n:
                     msg=self.get('record_chunk','record_chunk',id=key,offset=len(data))
                     part=base64.b64decode(msg['data_b64'],validate=True)
                     if msg.get('offset')!=len(data) or not 0<len(part)<=768 or msg.get('bytes')!=len(part) or len(data)+len(part)>n:
                         raise RuntimeError('录音块偏移、长度不一致')
                     data.extend(part)
+                    chunks+=1
                 if len(data)!=n or not valid():return None
+                done=time.monotonic()
+                self.last_record_metrics={'usb_baud':self.usb_baud,'bytes':n,'chunks':chunks,'record_ready_ms':round((ready_at-t0)*1000),'download_ms':round((done-ready_at)*1000),'total_ms':round((done-t0)*1000)}
                 return [a[0]/32768 for a in struct.iter_unpack('<h',data)]
             finally:
                 try:self.send(json.dumps({'v':1,'type':'record_release','id':key}))
