@@ -337,6 +337,7 @@ def setup_dialogue():
     if device:
         board_gnss=device.gnss
         board_gnss_state=device.gnss_state
+        d.terminal_hardware=device.terminal_state
         device.start(d.wake_from_device,button_callback=d.display_button)
     return d
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
@@ -464,7 +465,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
 
-        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-screen-arm','dialog-chat','dialog-chat-preference','dialog-chat-clear','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk','dialog-board-keyword','dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
+        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-screen-arm','dialog-screen-page','dialog-chat','dialog-chat-preference','dialog-chat-clear','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk','dialog-board-keyword','dialog-bind-journey','dialog-renew-journey','dialog-unbind-journey'):
             try:
                 owner=self.owner()
                 if not owner or not self.voice_host_allowed() or self.headers.get('Origin')!='http://'+self.headers.get('Host',''):
@@ -489,6 +490,9 @@ class H(BaseHTTPRequestHandler):
                     if not dialogue.compass:return self.answer(409,{'error':'未连接 R4.1 罗盘固件'})
                     c=dialogue.compass_status(owner)
                     return self.answer(200,{k:c.get(k) for k in ('chip','heading','x','y','z','calibrated')})
+                if f=='dialog-screen-page':
+                    if self.headers.get('X-EdgeGuide')!='1':return self.answer(403,{'error':'请使用替代屏备用切页'})
+                    return self.answer(200,dialogue.screen_page(owner,b))
                 if f=='dialog-screen-arm':
                     if self.headers.get('X-EdgeGuide')!='1':return self.answer(403,{'error':'请从手机替代屏绑定按键'})
                     dialogue.arm(owner,screen=True)
