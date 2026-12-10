@@ -31,7 +31,7 @@ let locating=0;
 async function readMapInfo(){
  try{
   const x=await mapCall('map-info');
-  E('map-info').textContent='地图：'+x.provider+(x.city?' · 查询城市 '+x.city:'');
+  E('map-info').textContent='地图：'+x.provider+(x.city?' · 查询城市 '+x.city:'')+(x.configured?'（查询配置）':'（未配置密钥）');
   E('locate').disabled=!x.nearby;E('clear-locate').disabled=!x.nearby;
  }catch{E('map-info').textContent='地图配置状态未知';}
 }
