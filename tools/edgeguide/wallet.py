@@ -275,6 +275,8 @@ def setup_dialogue():
     device=None
     speak=None
     prepare_greeting=None
+    speak_english=None
+    bilingual_demo=os.environ.get('EDGEGUIDE_BILINGUAL_DEMO')=='1'
     if a.voice_port:
         from voice_bridge import synthesize_with_info,playback
         if is_device:
@@ -338,6 +340,20 @@ def setup_dialogue():
             result=playback(speaker_pcm(clip.data,level),a.voice_port,began=began,valid=valid,device=device)
             return {**result,'tts':clip.info()} if result else None
         speak=board_speak
+        if bilingual_demo:
+            from demo_bilingual import render_english
+            from voice_bridge import synthesize_windows, SpeechTooLong
+            from tts_provider import Clip
+            def speak_english(text,began,valid):
+                if not valid() or not speaker_volume('read'):return None
+                clips=render_english(text,lambda s:synthesize_windows(s,english=True),SpeechTooLong,valid)
+                result=None
+                for pcm in clips:
+                    level=speaker_volume('read')
+                    if not valid() or not level:return None
+                    result=playback(speaker_pcm(pcm,level),a.voice_port,began=began,valid=valid,device=device)
+                    if not result:return None
+                return {**result,'tts':Clip(clips[-1],'windows','Microsoft Zira Desktop').info()} if result else None
     d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
         speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL')),
         compass=device.compass if device else None,
@@ -354,7 +370,8 @@ def setup_dialogue():
     if os.environ.get('EDGEGUIDE_AGENT_RUNTIME','1')!='0':
         from xiaolu_agent import Agent
         from xiaolu_memory import Memory
-        d.agent=Agent()
+        d.agent=Agent(bilingual=bilingual_demo)
+        d.speak_english=speak_english
         d.agent_memory=Memory()
         d.agent_outing=agent_outing if amap else None
         d.agent_location=agent_location

@@ -12,6 +12,7 @@
  [switch]$DeviceFirmware,
  [switch]$NewPic,
  [switch]$Quiet,
+ [switch]$BilingualDemo,
  [switch]$NoBoard,
  [switch]$ShowScreen,
  [switch]$NoBrowser
@@ -54,6 +55,7 @@ if($JourneyOrigin){
 if($PSBoundParameters.ContainsKey('JourneyBackendPort')){$env:EDGEGUIDE_JOURNEY_BACKEND_PORT=[string]$JourneyBackendPort}
 $env:EDGEGUIDE_R41='1'
 $env:EDGEGUIDE_R41_QUIET=if($Quiet){'1'}else{'0'}
+$env:EDGEGUIDE_BILINGUAL_DEMO=if($BilingualDemo){'1'}else{'0'}
 $env:EDGEGUIDE_R41_NEW_PIC=if($NewPic){'1'}else{'0'}
 $env:EDGEGUIDE_R41_DEVICE=if($DeviceFirmware -and !$NoBoard){'1'}else{'0'}
 $env:EDGEGUIDE_DEPS=Join-Path $state 'deps'

@@ -455,15 +455,16 @@ class Dialogue:
             if d["busy"]:raise ValueError("请在本轮结束后调整播报")
             d["muted"]=body.get("muted") is not False
 
-    def audio(self,d,g,text,*,progress=False,publish=True):
+    def audio(self,d,g,text,*,progress=False,publish=True,english=False):
         if not self.valid(d,g):return
         if publish:self.emit(d,g,'ASSISTANT_TEXT',message=text,progress=progress)
-        if self.speak and not d["muted"]:
+        speaker=getattr(self,"speak_english",None) if english else self.speak
+        if speaker and not d["muted"]:
             try:
                 def started():
                     if not self.valid(d,g):return False
                     return self.emit(d,g,'SPEAKING',message='板端开始播放',progress=progress)
-                completed=self.speak(text,started,lambda:self.valid(d,g))
+                completed=speaker(text,started,lambda:self.valid(d,g))
                 if completed:
                     if isinstance(completed,dict) and completed.get('tts'):
                         self.emit(d,g,'TTS_ENGINE',message='本轮实际播报音色',**completed['tts'])
@@ -883,13 +884,21 @@ class Dialogue:
                     status.join()
             if result and self.valid(d,g):
                 if isinstance(result,dict):
-                    self.emit(d,g,'ASSISTANT_TEXT',message=result['answer'],final=True)
+                    english=result.get('speech_en') if getattr(self,'speak_english',None) else None
+                    answer=result['answer']+(("\nEnglish: "+english) if english else "")
+                    self.emit(d,g,'ASSISTANT_TEXT',message=answer,final=True)
                     if source!=CHAT_SOURCE and self.speak and not d['muted']:
                         # Full answer on screen; short independent speech segments preserve the existing 8s board format.
                         speech=result['speech']
-                        for i in range(0,len(speech),24):
+                        if english:
+                            from demo_bilingual import chinese_phrases
+                            parts=chinese_phrases(speech)
+                        else:parts=(speech[i:i+24] for i in range(0,len(speech),24))
+                        for part in parts:
                             if not self.valid(d,g):break
-                            self.audio(d,g,speech[i:i+24],publish=False)
+                            self.audio(d,g,part,publish=False)
+                        if english and self.valid(d,g):
+                            self.audio(d,g,english,publish=False,english=True)
                 elif source==CHAT_SOURCE:self.emit(d,g,'ASSISTANT_TEXT',message=result,final=True)
                 else:self.audio(d,g,result)
             return bool(result) and (source==DEVICE or not d['pending'])

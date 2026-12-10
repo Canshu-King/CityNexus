@@ -24,15 +24,20 @@ def announcement(plan):
     mode = {'walk':'步行','drive':'驾车','transit':'公共交通'}[plan['mode']]
     return f"去{dest}，{mode}约{int(plan['time_min'])}分钟。"
 
-def synthesize_windows(text):
+class SpeechTooLong(RuntimeError):
+    pass
+
+
+def synthesize_windows(text, *, english=False):
     with tempfile.TemporaryDirectory(prefix="edgeguide-voice-") as d:
         wav = Path(d)/'route.wav'
-        child_env = {**os.environ, 'EG_TEXT': text, 'EG_WAV': str(wav)}
+        child_env = {**os.environ, 'EG_TEXT': text, 'EG_WAV': str(wav), 'EG_LANG': 'en-US' if english else 'zh-CN'}
         script = """$ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Speech
 $s=[System.Speech.Synthesis.SpeechSynthesizer]::new()
 try {
-  $s.SelectVoice('Microsoft Huihui Desktop')
+  if ($env:EG_LANG -eq 'en-US') { $s.SelectVoice('Microsoft Zira Desktop') }
+  else { $s.SelectVoice('Microsoft Huihui Desktop') }
   $s.Rate=1
   $fmt=[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(8000,[System.Speech.AudioFormat.AudioBitsPerSample]::Eight,[System.Speech.AudioFormat.AudioChannel]::Mono)
   $s.SetOutputToWaveFile($env:EG_WAV,$fmt)
@@ -46,7 +51,8 @@ try {
             if (w.getframerate(),w.getsampwidth(),w.getnchannels())!=(8000,1,1):
                 raise RuntimeError('语音格式不是 8 kHz 单声道 U8')
             n=w.getnframes()
-            if not 0<n<=64000: raise RuntimeError('播报超过 8 秒，请缩短地点名称')
+            if not n: raise RuntimeError('语音引擎返回空音频')
+            if n>64000: raise SpeechTooLong('播报超过 8 秒')
             return w.readframes(n)
 
 def synthesize_with_info(text):
