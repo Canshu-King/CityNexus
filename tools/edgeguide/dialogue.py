@@ -16,6 +16,7 @@ ETA = re.compile(r'^(?:还要|需要|得走|步行|还有)?(?:多久|多少分�
 DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还是向右')
 TTL = 180
 MAX_SESSIONS = 8
+SPOKEN_PROGRESS_DELAY = 2.0
 
 def clean_place(v):
     v=re.sub(r'(?:怎么走|怎么去|步行要多久|要多久|路线)$','',v.strip(' ，,。？?！!'))
@@ -193,16 +194,16 @@ class Dialogue:
             if d["busy"]:raise ValueError("请在本轮结束后调整播报")
             d["muted"]=body.get("muted") is not False
 
-    def audio(self,d,g,text):
+    def audio(self,d,g,text,*,progress=False):
         if not self.valid(d,g):return
         self.emit(d,g,'ASSISTANT_TEXT',message=text)
         if self.speak and not d["muted"]:
             try:
                 def started():
                     if not self.valid(d,g):return False
-                    return self.emit(d,g,'SPEAKING',message='板端开始播放')
-                self.speak(text,started,lambda:self.valid(d,g))
-                self.emit(d,g,'SPOKEN',message='板端确认播放完成')
+                    return self.emit(d,g,'SPEAKING',message='板端开始播放',progress=progress)
+                completed=self.speak(text,started,lambda:self.valid(d,g))
+                if completed:self.emit(d,g,'SPOKEN',message='板端确认播放完成',progress=progress)
             except Exception:
                 self.emit(d,g,'AUDIO_UNAVAILABLE',message='实体播报未确认，保留字幕')
 
@@ -424,7 +425,22 @@ class Dialogue:
                 query=query[:100]
             self.emit(d,g,'USER_TRANSCRIPT',source=source,message=query,ms=asr_ms)
             self.emit(d,g,'AGENT_WORKING',message='正在理解行程请求')
-            result=self.solve(owner,d,g,query)
+            status=None
+            lookup_done=threading.Event()
+            if source==DEVICE and self.speak and not d["muted"] and not STOP.fullmatch(query):
+                def announce():
+                    if not lookup_done.is_set() and self.valid(d,g):
+                        self.audio(d,g,'我正在查询，请稍等。',progress=True)
+                status=threading.Timer(SPOKEN_PROGRESS_DELAY,announce)
+                status.daemon=True
+                status.start()
+            try:
+                result=self.solve(owner,d,g,query)
+            finally:
+                lookup_done.set()
+                if status:
+                    status.cancel()
+                    status.join()
             if result:self.audio(d,g,result)
             return bool(result) and not d["pending"]
         except Exception:

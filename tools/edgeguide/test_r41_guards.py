@@ -1,6 +1,8 @@
 import math
+import threading
+from unittest.mock import patch
 import unittest
-from dialogue import exact_place, speech_intent
+from dialogue import DEVICE, Dialogue, exact_place, speech_intent
 from compass_cal import apply, fit
 
 class R41GuardTests(unittest.TestCase):
@@ -22,5 +24,52 @@ class R41GuardTests(unittest.TestCase):
         self.assertEqual(apply(v,c)['reference'],'magnetic')
         self.assertFalse(apply({**v,'z':1200},c)['calibrated'])
         with self.assertRaises(ValueError):fit([(1,2,3)]*40)
+
+
+    def test_slow_hardware_route_speaks_progress_then_result(self):
+        progress=threading.Event()
+        spoken=[]
+        def speak(text,began,valid):
+            if valid():
+                spoken.append(text)
+                began()
+                progress.set()
+                return True
+        d=Dialogue(lookup=None,plan=None,model=None,speak=speak,stt=None)
+        session=d.session('test')
+        session.update(active=True,busy=True)
+        def solve(*args):
+            self.assertTrue(progress.wait(1))
+            return '步行约三分钟。'
+        d.solve=solve
+        with patch('dialogue.SPOKEN_PROGRESS_DELAY',.015):
+            self.assertTrue(d.run('test',session,0,DEVICE,None,'去哪儿'))
+        self.assertEqual(spoken,['我正在查询，请稍等。','步行约三分钟。'])
+        self.assertFalse(session['busy'])
+
+    def test_fast_reply_and_unconfirmed_audio_do_not_fake_progress(self):
+        spoken=[]
+        def speak(text,began,valid):
+            spoken.append(text)
+            return None
+        d=Dialogue(lookup=None,plan=None,model=None,speak=speak,stt=None)
+        session=d.session('test')
+        session.update(active=True,busy=True)
+        d.solve=lambda *args:'步行约三分钟。'
+        self.assertTrue(d.run('test',session,0,DEVICE,None,'去哪儿'))
+        self.assertEqual(spoken,['步行约三分钟。'])
+        self.assertNotIn('SPOKEN',[e['kind'] for e in session['events']])
+
+    def test_cancelled_route_does_not_speak(self):
+        spoken=[]
+        d=Dialogue(lookup=None,plan=None,model=None,speak=lambda *a:spoken.append(a),stt=None)
+        session=d.session('test')
+        session.update(active=True,busy=True)
+        def stop(*args):
+            d.stop('test')
+            return '不应播报'
+        d.solve=stop
+        d.run('test',session,0,DEVICE,None,'去哪儿')
+        self.assertEqual(spoken,[])
 
 if __name__=='__main__':unittest.main()

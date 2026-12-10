@@ -101,7 +101,7 @@ class DeviceIO:
         with self.lock:
             key=secrets.token_hex(6)
             try:
-                self.get('record_start','record_started',id=key,ms=3000)
+                self.get('record_start','record_started',id=key,ms=4000)
                 end=time.monotonic()+6
                 while valid() and time.monotonic()<end:
                     state=self.get('record_status','record_status',id=key)

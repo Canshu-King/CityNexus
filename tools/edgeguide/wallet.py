@@ -133,7 +133,7 @@ def setup_dialogue():
         def board_speak(text,began,valid):
             clip=synthesize(text)
             if not valid():return
-            playback(clip,a.voice_port,began=began,valid=valid,device=device)
+            return playback(clip,a.voice_port,began=began,valid=valid,device=device)
         speak=board_speak
     d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
         speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL')),
