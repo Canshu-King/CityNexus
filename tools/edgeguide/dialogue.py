@@ -14,7 +14,7 @@ WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.
 WORD_SOURCE = '电脑唤醒词 · 小路'
 BOARD_WORD_SOURCE = '板载唤醒词 · 小路'
 FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
-EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?:步行|开车|驾车|走路|坐公交|乘公交|坐地铁|乘地铁|公交|地铁)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
+EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?P<travel_mode>步行|开车|驾车|走路|坐公交|乘公交|坐地铁|乘地铁|公交|地铁|骑车|坐火车|乘高铁)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
 STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
 ETA = re.compile(r'^(?:还要|需要|得走|步行|还有)?(?:多久|多少分钟|多长时间)[？?。]?$')
 DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还是向右')
@@ -57,8 +57,9 @@ def speech_intent(query, model, previous):
     q=query.strip(' ，,。？?！!')
     m=EXPLICIT.search(q)
     if m:
-        return {'origin':clean_place(m[1]),'destination':clean_place(m[2]),
-                'mode':'transit' if re.search('坐公交|乘公交|坐地铁|乘地铁|公交出行|地铁出行',q) else 'drive' if re.search('开车|驾车',q) else 'walk'}
+        raw_mode=m.group('travel_mode') or q[:m.start()]
+        mode='unsupported' if re.search('骑车|火车|高铁',raw_mode) else 'transit' if re.search('公交|地铁',raw_mode) else 'drive' if re.search('开车|驾车',raw_mode) else 'walk'
+        return {'origin':clean_place(m[1]),'destination':clean_place(m[3]),'mode':mode}
     m=FOLLOW.fullmatch(q)
     if m and previous.get('origin'):
         return {'origin':None,'destination':clean_place(m[1]),'mode':previous.get('mode','walk')}
@@ -459,6 +460,12 @@ class Dialogue:
             return None
         category=nearby_category(q)
         if category:
+            with self.mu:
+                if not self.valid(d,g):return None
+                if d.get('pending'):
+                    d['pending']=None
+                    d.pop('chosen',None)
+                    self.emit(d,g,'PLACE_CHOICES_CLEARED',message='开始新的附近查询')
             if not self.nearby:return '附近地点查询需要开启高德地图。'
             try:
                 hits=self.tool(d,g,'高德地图 · 附近地点',lambda:self.nearby(category,owner),lambda h:f'返回 {len(h)} 个地点')
@@ -524,8 +531,12 @@ class Dialogue:
             if k in chosen:
                 out[k]=chosen[k]['key']
                 continue
-            hits=self.tool(d,g,self.search_provider+' · '+('起点' if k=='origin' else '目的地'),
-                lambda:self.lookup(v,owner),lambda h:f'返回 {len(h)} 个地点')
+            try:
+                hits=self.tool(d,g,self.search_provider+' · '+('起点' if k=='origin' else '目的地'),
+                    lambda:self.lookup(v,owner),lambda h:f'返回 {len(h)} 个地点')
+            except ValueError as ex:
+                if self.map_city:return str(ex)[:80]
+                raise
             matched=[h for h in hits if exact_place(v,h)]
             if not self.map_city and not matched and ' ' not in v and len(v)>=4:
                 alternative=v[:2]+' '+v[2:]
