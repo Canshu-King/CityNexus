@@ -357,6 +357,10 @@ export function MissionCockpit({
       <DestinationMedia key={cityName + (coverMedia?.image_url || "")} cityName={cityName} media={coverMedia} placeName={coverPoint?.name} />
       <span className="cn-mission-state" aria-live="polite">{status}</span>
     </header>
+    <div className="cn-mission-classroom-entry" data-testid="edgeguide-device-entry">
+      <span>EdgeGuide · 实体旅程伴侣</span>
+      <a href={"/edgeguide/" + encodeURIComponent(journeyId)}>连接实体终端 ›</a>
+    </div>
     <div className="cn-mission-layer-tabs" aria-label="切换工作台图层">
       <button type="button" aria-pressed={layer === "map"} onClick={() => selectLayer("map")} data-testid="rev-mission-layer-map"><MapPinned size={17} />地图</button>
       <button type="button" aria-pressed={layer === "timeline"} onClick={() => selectLayer("timeline")} data-testid="rev-mission-layer-timeline"><CalendarDays size={17} />{journeyStatus === "ACTIVE" ? "执行与待办" : "日程"}</button>

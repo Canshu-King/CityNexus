@@ -1795,11 +1795,16 @@ function adoptJourneyReferenceFromUrl(): void {
   }
 }
 
+const EdgeGuideJourney = lazy(() => import("./features/edgeguide/EdgeGuideJourney"));
+
 function App() {
   // The default entry is the modern traveler product.  LegacyApp is retained
   // for internal/back-compat access only, behind an explicit /legacy path, so a
   // first-time user never lands on the legacy surface (see PHASE 2).
   const path = window.location.pathname;
+  if (path === "/edgeguide" || path.startsWith("/edgeguide/")) {
+    return <ProductErrorBoundary><Suspense fallback={<p>正在打开 EdgeGuide…</p>}><EdgeGuideJourney /></Suspense></ProductErrorBoundary>;
+  }
   if (path.startsWith("/legacy")) return <LegacyApp />;
   if (path === "/revolution" || path.startsWith("/revolution/")) {
     return <ProductErrorBoundary><RevolutionFirstLook /></ProductErrorBoundary>;

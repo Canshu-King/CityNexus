@@ -1,0 +1,96 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CityNexus × EdgeGuide</title><style>
+*{box-sizing:border-box}body{background:#F4F1E9;color:#141414;margin:0;font:16px/1.5 "Source Han Sans SC","Microsoft YaHei",sans-serif}main{width:min(calc(100% - 32px),720px);margin:1.5rem auto}header{border-bottom:4px solid;margin-bottom:1rem}h1{font-size:clamp(42px,10vw,78px);line-height:1;margin:.16em 0}h2{font-size:27px;line-height:1.25;margin:.25em 0}p{margin:.4em 0}strong{color:#1F4FD8}section{background:#FFFDF7;border-bottom:2px dashed #C9C4B6;padding:1rem;margin:.8rem 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}.grid>*{min-width:0}label{font-weight:700}input,select,button{border:2px solid #141414;min-height:44px;background:#FFFDF7;padding:.45rem;font:inherit;width:100%;margin:.2rem 0}button{cursor:pointer;font-weight:750}button.primary{background:#E4472B}button:disabled{opacity:.55}small{font-size:13px;color:#4E4C47}.result{font:800 44px/1.05 ui-monospace,Consolas,monospace}@media(max-width:520px){.grid{grid-template-columns:1fr}}
+</style><main><header><strong>CITYNEXUS / EDGEGUIDE</strong><h1>说个地方。</h1><p>临时路线票，未写入 CityNexus 行程。用真实地图当场规划，确认后发给随身终端。</p><a href="/v8/live">回 CityNexus 行程</a></header>
+<section aria-labelledby="quick-title"><h2 id="quick-title">一句话找路线</h2><label for="request">去哪儿？</label><input id="request" placeholder="说一个地点，或说「从某地到某地」" maxlength="100" enterkeyhint="search"><div class="grid"><button id="voice">用麦克风说</button><button id="quick" class="primary">找地点</button></div><button id="ai">让 DeepSeek 理解一句话</button><small>只有点击 DeepSeek 才通过本机网关发送这句话，不发送 GPS 坐标。说地名会沿用下方起点；也可以说「步行从某地到某地」。同名地点先选对，再算路线。</small></section><section class="grid"><div><label for="origin">起点 · 城市＋地名</label><input id="origin" placeholder="例如：天津职业技术师范大学"><button id="gps">使用浏览器定位</button><select hidden id="origin-list" aria-label="确认起点"></select></div>
+<div><label for="destination">目的地 · 城市＋地名</label><input id="destination" placeholder="老师现场指定"><select hidden id="destination-list" aria-label="确认目的地"></select></div>
+<div><label for="mode">出行方式</label><select id="mode"><option value="walk">步行</option><option value="drive">驾车</option></select></div><div><label for="arrive">希望抵达（可选，北京时间）</label><input type="datetime-local" id="arrive"></div></section>
+<button class="primary" id="search">查找起点和目的地</button><button hidden id="route">用我选的地点规划</button><p id="status" role="status"></p>
+<section hidden id="card"><strong>地图服务实算</strong><h2 id="next"></h2><div class="result" id="eta"></div><p id="times"></p><label for="device-key">设备网关密钥</label><input id="device-key" type="password" autocomplete="off"><button class="primary" id="push">确认并发给 EdgeGuide</button><p id="device" role="status"></p><details><summary>路线指引</summary><ol id="steps"></ol></details></section>
+</main><script>
+const e=id=>document.getElementById(id); let gps=null,ticket=null,lookup=0,planVersion=0;const showStatus=t=>e('status').textContent=t;
+const fmt=t=>new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date(t));
+async function call(path,b){ const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-EdgeGuide':'1',...(path==='push'?{'X-EdgeGuide-Key':e('device-key').value}:{})},body:JSON.stringify(b)}); const x=await r.json(); if(!r.ok)throw Error(x.error||'服务暂不可用');return x}
+function picks(id, items){const list=e(id+'-list');list.replaceChildren(new Option('请确认匹配结果',''));for(const p of items)list.add(new Option([p.name,p.area].filter(Boolean).join('｜'),p.key)); list.hidden=false;if(items.length===1)list.selectedIndex=1;if(!items.length)throw Error('没有找到 '+e(id).value+'。试试加城市名或完整地名。');}
+function clear(){++planVersion;e('card').hidden=true;ticket=null;}
+function resetSearch(){++lookup;clear();e('route').hidden=true;e('origin-list').hidden=e('destination-list').hidden=true;}
+e('origin').oninput=()=>{gps=null;resetSearch();};e('destination').oninput=resetSearch;e('mode').onchange=clear;e('arrive').oninput=clear;
+e('gps').onclick=()=>{if(!navigator.geolocation||!window.isSecureContext){showStatus('当前网页不允许定位，请直接填起点。');return;} navigator.geolocation.getCurrentPosition(async p=>{try{gps=(await call('position',{lat:p.coords.latitude,lon:p.coords.longitude})).key;e('origin').value='浏览器定位';resetSearch();showStatus('已取得浏览器定位。');}catch(x){showStatus(x.message);}},()=>showStatus('定位未获授权或不可用，请填写起点。'),{timeout:9000,maximumAge:0});};
+
+function parseRequest(raw){
+  let q=raw.trim().replace(/[。！？!?]+$/u,'').replace(/^(?:请|帮我|麻烦你|我想|我要|请你)+/u,'').trim();
+  if(q.length<2||q.length>100)throw Error('请说出地点名称，或说“从某地到某地”。');
+  let mode=null;
+  const m=q.match(/^(步行|走路|开车|驾车|骑车|坐公交|坐地铁)\s*[,，：:]?\s*/u);
+  if(m){
+    if(/^(骑车|坐公交|坐地铁)$/u.test(m[1]))throw Error('当前支持步行和驾车，请选一种再试。');
+    mode=/开车|驾车/u.test(m[1])?'drive':'walk';q=q.slice(m[0].length);
+  }
+  const pair=q.match(/^从\s*(.+?)\s*(?:前往|去往|到|去)\s*(.+)$/u);
+  const origin=pair?pair[1].trim():null;
+  const destination=(pair?pair[2]:q.replace(/^(?:导航到|前往|去往|去|到)\s*/u,'')).trim();
+  if(destination.length<2)throw Error('没听清目的地。请说地名，或说“从某地到某地”。');
+  return {origin,destination,mode};
+}
+async function handleRequest(){
+  try{
+    const p=parseRequest(e('request').value);
+    if(p.origin){gps=null;e('origin').value=p.origin;}
+    e('destination').value=p.destination;
+    if(p.mode)e('mode').value=p.mode;
+    resetSearch();
+    if(!gps&&!e('origin').value.trim()){
+      showStatus('目的地已填好。请补一个起点，或使用浏览器定位。');e('origin').focus();return;
+    }
+    await findPlaces();
+  }catch(x){showStatus(x.message);}
+}
+let recognition=null;
+e('voice').onclick=()=>{
+  if(recognition)return;
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!SR){showStatus('浏览器语音不可用：请用键盘麦克风，或直接输入一句话。');e('request').focus();return;}
+  try{
+    const r=new SR();recognition=r;r.lang='zh-CN';r.interimResults=false;
+    r.onstart=()=>{e('voice').disabled=true;showStatus('正在听，请说地点或一句出行需求。');};
+    r.onresult=ev=>{e('request').value=ev.results[0][0].transcript.trim();showStatus('已转成文字，确认无误后点「找地点」。');};
+    r.onerror=()=>{showStatus('没收到语音。请检查麦克风权限，或用键盘语音输入。');e('request').focus();};
+    r.onend=()=>{recognition=null;e('voice').disabled=false;};
+    r.start();
+  }catch{recognition=null;e('voice').disabled=false;showStatus('无法启用浏览器麦克风，请用键盘语音或打字。');}
+};
+e('ai').onclick=async()=>{
+  const input=e('request'),query=input.value.trim();
+  if(query.length<2){showStatus('先说或输入一句出行需求。');input.focus();return;}
+  e('ai').disabled=true;resetSearch();const run=lookup;
+  showStatus('DeepSeek 正在理解；网关限流时会自动等待重试，请不用重复点击。');
+  try{
+    const p=await call('intent',{query});
+    if(input.value.trim()!==query||run!==lookup)return;
+    if(p.mode==='unsupported'){showStatus('目前只支持步行和驾车，请换一种出行方式。');return;}
+    if(!p.destination){showStatus('没确定你要去哪里，请补充目的地。');input.focus();return;}
+    if(p.origin){gps=null;e('origin').value=p.origin;}
+    e('destination').value=p.destination;
+    if(p.mode)e('mode').value=p.mode;
+    showStatus('已提取地点。核对后点击「查找起点和目的地」。');
+    e('destination').focus();
+  }catch(x){if(run===lookup){const wait=x.message.match(/retry in (\d+) seconds/);showStatus(wait?'DeepSeek 仍在限流，可在 '+wait[1]+' 秒后再试，原句已保留。':'DeepSeek 暂未返回可用结果，原句已保留，可直接再试。');}}
+  finally{e('ai').disabled=false;}
+};
+e('quick').onclick=handleRequest;
+e('request').onkeydown=ev=>{if(ev.key==='Enter'&&!ev.isComposing&&ev.keyCode!==229){ev.preventDefault();handleRequest();}};
+e('search').onclick=findPlaces; async function findPlaces(){if(e('search').disabled)return;resetSearch();const run=lookup;const origin=e('origin').value,destination=e('destination').value,located=gps;e('search').disabled=true;showStatus('正在查询真实地图…');try{const [start,end]=await Promise.all([located?null:call('search',{query:origin}),call('search',{query:destination})]);if(run!==lookup)return;if(start)picks('origin',start.places);picks('destination',end.places);e('route').hidden=false;showStatus('选中准确的地点，再开始规划。');}catch(x){if(run===lookup)showStatus(x.message);}finally{e('search').disabled=false;}}
+for(const id of ['origin-list','destination-list'])e(id).onchange=clear;
+e('route').onclick=async()=>{clear();const run=planVersion;e('route').disabled=true;showStatus('正在计算路线…');try{const p=await call('route',{origin:gps||e('origin-list').value,destination:e('destination-list').value,mode:e('mode').value,arrive_by:e('arrive').value});if(run!==planVersion)return;ticket=p.ticket;e('next').textContent=p.destination;e('eta').textContent=p.time_min+' 分钟';e('times').textContent=(p.meters==null?'':p.meters+' 米 · ')+(p.has_deadline?'最晚出发 '+fmt(p.leave_at)+' · ':'现在出发 · ')+'预计到达 '+fmt(p.arrival_at);e('steps').replaceChildren(...p.steps.map(s=>{const li=document.createElement('li');li.textContent=s;return li;}));e('device').textContent='';e('card').hidden=false;showStatus('路线已算出，尚未发送。');}catch(x){if(run===planVersion)showStatus(x.message);}finally{e('route').disabled=false;}};
+e('push').onclick=async()=>{
+  if(!ticket||e('push').disabled)return;
+  if(!e('device-key').value.trim()){e('device').textContent='请输入设备网关密钥。';return;}
+  const current=ticket,version=planVersion;
+  e('push').disabled=true;e('device').textContent='等待 PIC 应用并确认…';
+  const visible=()=>current===ticket&&version===planVersion;
+  try{
+    const r=await call('push',{ticket:current});
+    if(visible())e('device').textContent=r.ack?'PIC 已应用本次行程：'+r.device_title:r.esp_received?'ESP32 已收到，PIC 未确认（'+(r.code||'未知')+'）':'终端未确认（'+(r.code||'未知')+'）';
+  }catch(x){if(visible())e('device').textContent='未确认：'+x.message;}
+  finally{if(visible()){ticket=null;showStatus('同一张路线票只发送一次。如需重试，请重新规划。');}e('push').disabled=false;}
+};
+</script></html>
