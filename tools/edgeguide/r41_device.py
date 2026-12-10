@@ -7,6 +7,7 @@ import threading
 import time
 
 from voice_bridge import serial
+from serial_lines import SerialLines
 
 class DeviceIO:
     def __init__(self,port):
@@ -17,6 +18,7 @@ class DeviceIO:
         self.pending_wake=False
         self.wake_ids=[]
         self.next_retry=0
+        self.lines=SerialLines()
 
     def connect(self):
         if self.s and self.s.is_open:return self.s
@@ -27,22 +29,25 @@ class DeviceIO:
         except serial.SerialException:
             self.next_retry=time.monotonic()+3
             raise
+        self.lines.reset()
         self.s=s
         return s
 
     def close(self):
         if self.s:self.s.close()
         self.s=None
+        self.lines.reset()
         self.next_retry=time.monotonic()+1
 
     def line(self):
-        raw=self.connect().readline(2500)
-        if not raw:return '',None
+        s=self.connect()
+        raw=self.lines.feed(s.readline(2500))
+        if raw is None:return '',None
         text=raw.decode('utf8','replace').strip()
         if not text.startswith('{'):return text,None
         try:p=json.loads(text)
         except ValueError:return '',None
-        if p.get('v')!=1:return '',None
+        if not isinstance(p,dict) or p.get('v')!=1:return '',None
         if p.get('type')=='event' and p.get('action')=='WAKE' and p.get('source')=='pic':
             key=p.get('id')
             if key and key not in self.wake_ids:
