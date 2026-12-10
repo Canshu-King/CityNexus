@@ -72,4 +72,35 @@ class R41GuardTests(unittest.TestCase):
         d.run('test',session,0,DEVICE,None,'去哪儿')
         self.assertEqual(spoken,[])
 
+
+    def test_voice_choice_continues_original_route(self):
+        lookup=lambda label,owner:[{'key':'finish','name':label,'area':''}]
+        calls=[]
+        def plan(payload,owner):
+            calls.append(payload)
+            return {'destination':'圆明园','time_min':3,'meters':250}
+        d=Dialogue(lookup=lookup,plan=plan,model=None,speak=None,stt=None)
+        session=d.session('test')
+        session.update(active=True,busy=True,pending={
+            'role':'origin','chosen':{},'query':'从北京大学到圆明园',
+            'options':[{'key':'wrong'},{'key':'chosen'}]})
+        self.assertIn('先确认',d.solve('test',session,0,'还要多久？'))
+        self.assertIn('没有这个',d.solve('test',session,0,'第三个。'))
+        self.assertIsNotNone(session['pending'])
+        self.assertTrue(d.run('test',session,0,DEVICE,None,'第二个。'))
+        self.assertEqual(calls,[{'origin':'chosen','destination':'finish','mode':'walk'}])
+        kinds=[e['kind'] for e in session['events']]
+        self.assertLess(kinds.index('PLACE_CHOSEN'),kinds.index('ROUTE'))
+
+    def test_poi_ambiguity_keeps_hardware_conversation_open(self):
+        d=Dialogue(lookup=None,plan=None,model=None,speak=None,stt=None)
+        session=d.session('test')
+        session.update(active=True,busy=True)
+        def need_choice(*args):
+            session['pending']={'options':[1,2]}
+            return '请选地点。'
+        d.solve=need_choice
+        self.assertTrue(d.run('test',session,0,DEVICE,None,'北京大学'))
+        self.assertFalse(session['busy'])
+
 if __name__=='__main__':unittest.main()

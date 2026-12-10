@@ -14,6 +14,7 @@ EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|�
 STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
 ETA = re.compile(r'^(?:还要|需要|得走|步行|还有)?(?:多久|多少分钟|多长时间)[？?。]?$')
 DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还是向右')
+VOICE_CHOICE = re.compile(r'^(?:选|选择|就选)?\s*第\s*([一二两三四五六七八九1-9])\s*(?:个|项)?[。！!\s]*$')
 TTL = 180
 MAX_SESSIONS = 8
 SPOKEN_PROGRESS_DELAY = 2.0
@@ -279,7 +280,6 @@ class Dialogue:
         with self.mu:
             d=self.session(owner)
             if not d['active'] or d['busy']:raise ValueError('当前还不能接收下一轮')
-            d['pending']=None
             d['chosen']={}
             d['busy']=True
             d['turn']+=1
@@ -353,10 +353,32 @@ class Dialogue:
                 lambda x:'已读到磁场；' + ('已校准' if x.get('calibrated') else '未校准'))
             if not c.get('calibrated'):return '罗盘已读到，但还没校准，不能指路。'
             return '现在朝向约%d度。' % (c['heading'],)
-        if ETA.fullmatch(q) and prev.get('time_min') is not None:
+        if ETA.fullmatch(q):
+            if d.get('pending'):
+                return '先确认屏幕上的地点，再计算时间。'
+            if prev.get('time_min') is None:
+                return '还没有路线，请先说出起点和目的地。'
             return '去%s，约%d分钟。' % (prev['destination'],prev['time_min'])
         if re.search(r'取消预约|修改预约|确认付款|改签|重排行程|重新安排|承诺|预约冲突',q):
             return '这是临时路线会话，不会改预约。请在已登录的 CityNexus 行程里查看或确认。'
+        m=VOICE_CHOICE.fullmatch(q)
+        if m:
+            with self.mu:
+                pending=d.get('pending')
+                n='一二两三四五六七八九'.find(m[1])
+                idx=int(m[1])-1 if n<0 else (n-1 if n>=2 else n)
+                if not pending or not 0<=idx<len(pending['options']):
+                    return '没有这个地点选项，请再说一次。'
+                if not self.valid(d,g):return None
+                d['chosen']={**pending['chosen'],pending['role']:pending['options'][idx]}
+                d['pending']=None
+                q=pending['query']
+                self.emit(d,g,'PLACE_CHOSEN',message=f'已确认第 {idx+1} 个地点')
+        elif d.get('pending'):
+            with self.mu:
+                if not self.valid(d,g):return None
+                d['pending']=None
+                self.emit(d,g,'PLACE_CHOICES_CLEARED',message='正在按新的说法查找')
         def model(inp):
             return self.tool(d,g,'DeepSeek-Flash · 意图提取',lambda:self.model(inp),
                 lambda x:'已读取请求中的地点和方式')
@@ -396,7 +418,7 @@ class Dialogue:
                         d['pending']={'role':k,'options':options,'query':q,'chosen':chosen,'decision':decision}
                     self.emit(d,g,'TASK_NEEDS_DECISION',message='需要确认地点：'+v,decision=decision,
                         options=[(h['area']+' '+h['name']+' '+h.get('locality','')).strip() for h in options])
-                return '没有唯一匹配的地点，请加上城市、区或完整地名。'
+                return '请在屏幕查看地点，可以直接说第几个。' if options else '没找到这个地点，请说完整地名。'
             chosen[k]=matched[0]
             out[k]=matched[0]['key']
         p=self.tool(d,g,'Valhalla · 路线计算',lambda:self.plan({**out,'mode':mode},owner),
@@ -442,7 +464,7 @@ class Dialogue:
                     status.cancel()
                     status.join()
             if result:self.audio(d,g,result)
-            return bool(result) and not d["pending"]
+            return bool(result) and (source==DEVICE or not d['pending'])
         except Exception:
             self.emit(d,g,'ERROR',message='本轮没有得到可用结果，可换个说法或重试')
         finally:self.finish(d,g)
