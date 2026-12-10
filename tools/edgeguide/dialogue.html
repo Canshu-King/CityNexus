@@ -4,6 +4,7 @@
 <main><header><div class="k blue">C I T Y N E X U S &nbsp;/&nbsp; E D G E G U I D E</div><h1>语音票夹</h1><p>临时路线 / 不改原行程</p><a href="/edgeguide-wallet/">返回路线票夹</a></header>
 <section><div class="k blue">01 / 会话</div><h2 id="state" aria-live="polite">连接中</h2><p id="issue" role="alert"></p>
 <div class="grid"><button id="arm">绑定实体按键</button><button id="begin" class="primary">手动开始（备用）</button><button id="device-mic" disabled>用板载麦克风听一轮</button><button id="mic" disabled>用本机麦克风录音</button><button id="audio-mode" disabled>实体喇叭：关闭</button><button id="stop" disabled>结束对话</button></div>
+<div class="grid"><button id="keyword" disabled>开启语音唤醒</button><p id="keyword-state" role="status">未开启。开启后对电脑麦克风说「你好小路」。</p></div>
 <label for="query">文字输入</label><input id="query" maxlength="100" placeholder="从某地到某地" autocomplete="off">
 <button id="send" disabled>发送</button><p class="muted">离线分轮转写，只显示最终字幕。未使用麦克风时不会录音。</p></section>
 <section><div class="k blue">02 / 字幕与路线</div><div id="subtitles" class="log" aria-live="polite"></div><p id="route"></p><div id="choices" class="grid"></div></section>
@@ -11,8 +12,9 @@
 <script>
 const E=id=>document.getElementById(id), root=location.pathname.replace(/dialog$/,'dialog-');
 let muted=true;let seq=0,id='',active=false,busy=true,rec=null,polling=false;
-async function api(name,data){
- const o={cache:'no-store'};
+const PCM_WORKLET="class P extends AudioWorkletProcessor{constructor(){super();this.buf=new Float32Array(2048);this.n=0}process(input){const c=input[0]?.[0];if(c){for(let i=0;i<c.length;i++){this.buf[this.n++]=c[i];if(this.n===2048){this.port.postMessage(this.buf);this.n=0}}}return true}}registerProcessor('ticket-pcm',P)";
+async function api(name,data,options={}){
+ const o={cache:'no-store',...options};
  if(data!==undefined) Object.assign(o,{method:'POST',headers:{'Content-Type':'application/json','X-EdgeGuide':'1'},body:JSON.stringify(data)});
  const r=await fetch(root+name,o), x=await r.json();
  if(!r.ok)throw Error(x.error||'会话服务不可用');
@@ -58,8 +60,10 @@ async function poll(){
   E('audio-mode').textContent=muted?'实体喇叭：关闭（点此开启）':'实体喇叭：开启（点此静音）';
   E('arm').textContent=d.armed?'已绑定，等待 PIC':'绑定实体按键';
   if(clearMic||!active)endMic(false);
+  if(clearMic&&wake)wake.matched=false;
+  syncKeyword();
   syncButtons();
- }catch(x){E('state').textContent='会话连接异常';}
+ }catch(x){E('state').textContent='会话连接异常';if(wake)stopKeyword();}
  finally{polling=false;}
 }
 async function action(name,body={}){
@@ -101,8 +105,7 @@ E('mic').onclick=async()=>{
   await ctx.resume();
   const input=ctx.createMediaStreamSource(stream);
   if(!ctx.audioWorklet)throw Error('浏览器没有本地录音处理能力，请使用板载麦克风');
-  const code="class P extends AudioWorkletProcessor{constructor(){super();this.buf=new Float32Array(2048);this.n=0}process(input){const c=input[0]?.[0];if(c){for(let i=0;i<c.length;i++){this.buf[this.n++]=c[i];if(this.n===2048){this.port.postMessage(this.buf);this.n=0}}}return true}}registerProcessor('ticket-pcm',P)";
-  const blob=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+  const blob=URL.createObjectURL(new Blob([PCM_WORKLET],{type:'text/javascript'}));
   try{await ctx.audioWorklet.addModule(blob);}finally{URL.revokeObjectURL(blob);}
   const node=new AudioWorkletNode(ctx,'ticket-pcm'), quiet=ctx.createGain();quiet.gain.value=0;
   rec={stream,ctx,input,node,quiet,chunks:[],total:0,timer:setTimeout(()=>endMic(true),9500)};
@@ -110,6 +113,83 @@ E('mic').onclick=async()=>{
   input.connect(node);node.connect(quiet);quiet.connect(ctx.destination);
   E('mic').textContent='结束录音并转写';syncButtons();
  }catch(x){stream?.getTracks().forEach(t=>t.stop());ctx?.close().catch(()=>{});E('issue').textContent=x.message;}
+};
+
+let wake=null,wakeStarting=false,wakeRevision=0;
+function syncKeyword(){
+ E('keyword').disabled=wakeStarting||(!wake&&(active||busy));
+ E('keyword').textContent=wake?'关闭语音唤醒':'开启语音唤醒';
+ E('keyword-state').textContent=wake
+   ? (active||busy||wake.matched?'语音唤醒暂停：板载麦克风和喇叭正在对话':'本机监听中，说「你好小路」')
+   : '未开启。开启后对电脑麦克风说「你好小路」。';
+ if(wake){
+   const enabled=!(active||busy||wake.matched||rec);
+   for(const t of wake.stream.getTracks())t.enabled=enabled;
+   if(!enabled){wake.pre=[];wake.frames=[];wake.silent=0;}
+ }
+}
+function stopKeyword(){
+ wakeRevision++;
+ if(wake){
+  const w=wake;wake=null;
+  w.abort.abort();w.node.port.onmessage=null;
+  w.stream.getTracks().forEach(t=>t.stop());w.ctx.close().catch(()=>{});
+  api('keyword-mode',{enabled:false,lease:w.lease},{keepalive:true}).catch(()=>{});
+ }
+ syncKeyword();
+}
+function wakeFrame(w,a){
+ if(wake!==w||active||busy||w.matched||rec)return;
+ let power=0;for(const v of a)power+=v*v;
+ const voiced=power/a.length>0.000036;
+ if(!w.frames.length&&!voiced){w.pre.push(a);if(w.pre.length>3)w.pre.shift();return;}
+ if(!w.frames.length){w.frames=w.pre;w.pre=[];}
+ w.frames.push(a);w.silent=voiced?0:w.silent+1;
+ if(w.frames.length<28&&w.silent<4)return;
+ const frames=w.frames;w.frames=[];w.silent=0;
+ if(w.sending||frames.length<4)return;
+ const bytes=new Uint8Array(4096*frames.length),view=new DataView(bytes.buffer);
+ let i=0;for(const f of frames)for(const v of f){view.setInt16(i,Math.round(Math.max(-1,Math.min(1,v))*32767),true);i+=2;}
+ let raw='';for(let j=0;j<i;j+=8192)raw+=String.fromCharCode(...bytes.subarray(j,j+8192));
+ w.sending=true;
+ api('keyword-chunk',{lease:w.lease,pcm:btoa(raw)},{signal:w.abort.signal}).then(async x=>{
+  if(wake!==w)return;
+  if(x.expired){stopKeyword();return;}
+  if(!x.matched)return;
+  w.matched=true;syncKeyword();await poll();
+ }).catch(x=>{if(wake===w&&x.name!=='AbortError'){stopKeyword();E('issue').textContent=x.message;}})
+ .finally(()=>{w.sending=false;});
+}
+E('keyword').onclick=async()=>{
+ if(wake){stopKeyword();return;}
+ const rev=++wakeRevision;
+ let stream,ctx,lease;
+ try{
+  wakeStarting=true;syncKeyword();
+  E('issue').textContent='';
+  if(!navigator.mediaDevices?.getUserMedia)throw Error('请在本机票夹允许麦克风');
+  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+  ctx=new AudioContext({sampleRate:16000});
+  if(ctx.sampleRate!==16000||!ctx.audioWorklet)throw Error('此浏览器没有 16 kHz 本地麦克风处理');
+  await ctx.resume();
+  const blob=URL.createObjectURL(new Blob([PCM_WORKLET],{type:'text/javascript'}));
+  try{await ctx.audioWorklet.addModule(blob);}finally{URL.revokeObjectURL(blob);}
+  const node=new AudioWorkletNode(ctx,'ticket-pcm'),quiet=ctx.createGain();
+  quiet.gain.value=0;
+  const input=ctx.createMediaStreamSource(stream);
+  if(rev!==wakeRevision)throw Error('已关闭唤醒');
+  ({lease}=await api('keyword-mode',{enabled:true}));
+  if(rev!==wakeRevision)throw Error('已关闭唤醒');
+  const w={node,ctx,stream,input,quiet,lease,abort:new AbortController(),pre:[],frames:[],silent:0,sending:false,matched:false};
+  wake=w;
+  node.port.onmessage=x=>wakeFrame(w,x.data);
+  for(const t of stream.getTracks())t.addEventListener('ended',()=>{if(wake===w)stopKeyword();});
+  input.connect(node);node.connect(quiet);quiet.connect(ctx.destination);
+ }catch(x){
+  stream?.getTracks().forEach(t=>t.stop());ctx?.close().catch(()=>{});
+  if(lease)api('keyword-mode',{enabled:false,lease}).catch(()=>{});
+  E('issue').textContent=x.message;
+ }finally{wakeStarting=false;syncKeyword();}
 };
 E('calibrate').onclick=()=>action('calibrate');
 E('read-heading').onclick=async()=>{
@@ -122,6 +202,6 @@ E('read-heading').onclick=async()=>{
  }catch(e){E('heading').textContent=e.message;}
  finally{E('read-heading').disabled=false;}
 };
-window.addEventListener('pagehide',()=>endMic(false));
+window.addEventListener('pagehide',()=>{endMic(false);stopKeyword();});
 setInterval(poll,350);poll();
 </script></html>

@@ -1,5 +1,6 @@
 """EdgeGuide R4.1: bounded, cancellable temporary-route dialogue (no Journey mutations)."""
 import base64
+import struct
 import re
 import secrets
 import threading
@@ -9,6 +10,8 @@ from pathlib import Path
 
 PROMPT = '我在。你现在在哪里，想去哪儿？'
 DEVICE = 'INMP441'
+WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.]?$')
+WORD_SOURCE = '电脑唤醒词 · 小路'
 FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
 EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?:步行|开车|驾车|走路)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
 STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
@@ -101,6 +104,7 @@ class Dialogue:
         self.default_muted=default_muted
         self.mu=threading.RLock()
         self.compass_lock=threading.Lock()
+        self.keyword_lock=threading.Lock()
         self.sessions={}
         self.arm_owner=None
 
@@ -144,6 +148,43 @@ class Dialogue:
                 if self.arm_owner==owner:self.arm_owner=None
             raise ValueError("板端未确认开启唤醒；请检查新版固件和 PIC")
         self.emit(d,d['generation'],'READY',message='已开启唤醒轮询；等待真实 PIC 按键')
+
+    def keyword_mode(self,owner,body):
+        if not self.device_listen or not self.speak:
+            raise ValueError('语音唤醒需要已连接的板载麦克风和喇叭')
+        if type(body.get('enabled')) is not bool:raise ValueError('缺少开关状态')
+        with self.mu:
+            d=self.session(owner)
+            if body['enabled'] and (d['active'] or d['busy']):
+                raise ValueError('请先结束当前会话')
+            if not body['enabled'] and body.get('lease') not in (None,d.get('wake_lease')):
+                return {'lease':None}
+            d['wake_lease']=secrets.token_urlsafe(18) if body['enabled'] else None
+            return {'lease':d['wake_lease']}
+
+    def keyword_chunk(self,owner,body):
+        with self.mu:
+            d=self.session(owner); lease=d.get('wake_lease')
+            if not lease or lease!=body.get('lease'):
+                return {'matched':False,'expired':True}
+            if d['active'] or d['busy']:return {'matched':False}
+            if time.monotonic()-d.get('wake_last',-10)<.65:return {'matched':False}
+            d['wake_last']=time.monotonic()
+        raw=body.get('pcm')
+        if not isinstance(raw,str) or len(raw)>180000:raise ValueError('唤醒音频过长')
+        try:pcm=base64.b64decode(raw,validate=True)
+        except ValueError:raise ValueError('唤醒音频格式无效') from None
+        if not 8000<=len(pcm)<=128000 or len(pcm)%2:raise ValueError('唤醒音频长度无效')
+        if not self.keyword_lock.acquire(blocking=False):return {'matched':False}
+        try:
+            word=self.stt([v/32768 for (v,) in struct.iter_unpack('<h',pcm)])
+        finally:self.keyword_lock.release()
+        if not WAKE_WORD.fullmatch(re.sub(r'\s+','',word)):return {'matched':False}
+        with self.mu:
+            if d.get('wake_lease')!=lease or d['active'] or d['busy']:
+                return {'matched':False}
+            self.start(owner,source=WORD_SOURCE)
+            return {'matched':True}
 
     def wake_from_device(self,detail='PIC K1'):
         with self.mu:
@@ -209,9 +250,9 @@ class Dialogue:
                 self.emit(d,g,'AUDIO_UNAVAILABLE',message='实体播报未确认，保留字幕')
 
     def greeting(self,owner,d,g,source):
-        try:self.audio(d,g,PROMPT)
+        try:self.audio(d,g,'小路在。你想去哪儿？' if source==WORD_SOURCE else PROMPT)
         finally:self.finish(d,g)
-        if self.device_listen and source.startswith("PIC"):
+        if self.device_listen and (source.startswith("PIC") or source==WORD_SOURCE):
             for _ in range(10):
                 if not self.valid(d,g) or not self.device_capture(owner,d,g):break
 

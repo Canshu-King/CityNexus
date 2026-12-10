@@ -175,16 +175,21 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
 
-        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate'):
+        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate','dialog-keyword-mode','dialog-keyword-chunk'):
             try:
                 owner=self.owner()
                 if not owner or self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':
                     return self.answer(403,{'error':'请打开本机语音票夹'})
                 self.connection.settimeout(5)
                 n=int(self.headers.get('Content-Length','0'))
-                if not 0<n<520000 or (f!='dialog-submit' and n>128):raise ValueError('请求大小无效')
+                if not 0<n<520000 or (f not in ('dialog-submit','dialog-keyword-chunk') and n>128) or (f=='dialog-keyword-chunk' and n>180200):raise ValueError('请求大小无效')
                 b=json.loads(self.rfile.read(n))
                 if not isinstance(b,dict):raise ValueError('请求格式无效')
+                if f.startswith('dialog-keyword-'):
+                    if self.headers.get('X-EdgeGuide')!='1':
+                        return self.answer(403,{'error':'唤醒只允许本机票夹调用'})
+                    result=dialogue.keyword_mode(owner,b) if f=='dialog-keyword-mode' else dialogue.keyword_chunk(owner,b)
+                    return self.answer(200,result)
                 if f=='dialog-compass':
                     if not dialogue.compass:return self.answer(409,{'error':'未连接 R4.1 罗盘固件'})
                     c=dialogue.compass_status(owner)

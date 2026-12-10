@@ -1,8 +1,9 @@
+import base64
 import math
 import threading
 from unittest.mock import patch
 import unittest
-from dialogue import DEVICE, Dialogue, exact_place, speech_intent
+from dialogue import DEVICE, Dialogue, WORD_SOURCE, exact_place, speech_intent
 from compass_cal import apply, fit
 
 class R41GuardTests(unittest.TestCase):
@@ -102,5 +103,32 @@ class R41GuardTests(unittest.TestCase):
         d.solve=need_choice
         self.assertTrue(d.run('test',session,0,DEVICE,None,'北京大学'))
         self.assertFalse(session['busy'])
+
+
+    def test_local_keyword_ignores_near_miss_and_starts_only_for_phrase(self):
+        got=[]
+        d=Dialogue(lookup=None,plan=None,model=None,speak=lambda *args:None,
+            stt=lambda _: '今天路上好吗？',device_listen=lambda _:None)
+        d.start=lambda owner,source:got.append((owner,source))
+        pcm=base64.b64encode(bytes(8000)).decode()
+        lease=d.keyword_mode('one',{'enabled':True})['lease']
+        self.assertFalse(d.keyword_chunk('two',{'lease':lease,'pcm':pcm})['matched'])
+        self.assertFalse(d.keyword_chunk('one',{'lease':lease,'pcm':pcm})['matched'])
+        d.session('one')['wake_last']=-1e9
+        d.stt=lambda _: '你好，小鹿。'
+        self.assertTrue(d.keyword_chunk('one',{'lease':lease,'pcm':pcm})['matched'])
+        self.assertEqual(got,[('one',WORD_SOURCE)])
+
+    def test_keyword_cannot_reawaken_after_mic_switch_off(self):
+        d=Dialogue(lookup=None,plan=None,model=None,speak=lambda *args:None,
+            stt=None,device_listen=lambda _:None)
+        def stt(_):
+            d.keyword_mode('one',{'enabled':False})
+            return '你好小路'
+        d.stt=stt
+        d.start=lambda *a,**k:self.fail('revoked audio must not open a new dialogue')
+        lease=d.keyword_mode('one',{'enabled':True})['lease']
+        pcm=base64.b64encode(bytes(8000)).decode()
+        self.assertFalse(d.keyword_chunk('one',{'lease':lease,'pcm':pcm})['matched'])
 
 if __name__=='__main__':unittest.main()
