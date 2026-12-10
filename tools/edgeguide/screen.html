@@ -35,7 +35,7 @@ main{max-width:46rem;height:100dvh;min-height:0;padding:0;gap:0;overflow:hidden;
 <section class="panel lead" aria-labelledby="status" data-page="home"><div class="tag" id="stage">设备状态</div><h1 id="status" aria-live="polite">连接中</h1><p class="desc" id="hint">手机显示小路状态；日常用实体按键操作。</p><button id="bind" hidden>连接实体按键</button><p id="error" class="screen-error" role="status" hidden></p></section>
 <section class="panel" id="route-empty" data-page="route"><p class="empty">还没有路线。按 K1 说出目的地。</p></section><section class="panel" id="route" data-page="route" hidden><div class="tag">本轮路线</div><div class="summary"><strong id="destination"></strong><strong id="route-time"></strong></div><p class="desc" id="route-detail"></p><ol id="steps"></ol></section>
 <section class="panel agent-panel" id="agent-panel" data-page="route" hidden><div class="agent-head"><h2>小路的方案</h2><span id="agent-step" class="agent-step"></span></div><p class="agent-sub" id="agent-summary"></p><div id="agent-cards"></div></section>
-<section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><ol id="choice-list"></ol></section>
+<section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><p id="choice-controls" class="desc"></p><ol id="choice-list"></ol></section>
 <section class="panel" id="reply" data-page="home" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p></section>
 <details class="panel" id="chat" data-page="home"><summary>打开聊天</summary><p class="chat-note">打字与板载语音共享同一个 Agent、近期上下文和任务。可以直接说「附近找个地方玩，五点前回来」，或「那换坐地铁呢」。</p>
 <ol id="chat-log" role="log" aria-live="polite"></ol><form id="chat-form"><label class="chat-note" for="chat-input">问小路</label><input id="chat-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="例如：从当前位置去津湾广场" minlength="2" maxlength="500" required><div class="chat-actions"><button id="chat-send" type="submit" disabled>发送</button><button id="chat-end" class="secondary" type="button" disabled>结束本轮</button></div></form>
@@ -143,6 +143,7 @@ function renderTerminal(){
  for(const el of document.querySelectorAll('[data-indicator]'))el.setAttribute('aria-current',String(el.dataset.indicator===currentPage));
  if(shownPage!==currentPage){E('terminal-body').scrollTop=0;shownPage=currentPage;}E('live-stage').textContent=E('status').textContent;E('page-title').textContent=pageNames[currentPage];E('page-index').textContent=String(keys.indexOf(currentPage)+1).padStart(2,'0')+' / 05';
  E('terminal-body').dataset.choosing=String(choices.length>0);
+ E('choice-controls').textContent=choices.length?physicalHint('pick'):'';
  E('route-empty').hidden=!E('route').hidden||!E('agent-panel').hidden;
  E('key-1').textContent=expandedKeys?'听取 / 唤醒':(choices.length?'长按切换':'长按唤醒');
  E('key-2').textContent=expandedKeys?(choices.length?'下一个':'下一页'):'未启用';
@@ -153,9 +154,14 @@ function renderTerminal(){
 function tickClock(){E('clock').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());}
 tickClock();setInterval(tickClock,10000);
 function error(message){E('error').textContent=message||'';E('error').hidden=!message;}
+function physicalHint(state){
+ const wake=expandedKeys?'短按 PIC K1 唤醒；有出发提醒时，短按确认提醒，长按唤醒。':'长按 PIC K1 唤醒。';
+ if(state==='pick')return expandedKeys?'K2 选下一项，K4 选上一项，K3 确认。':'长按 K1 切换候选，说「第几个」确认。';
+ return wake;
+}
 function setStage(next){
  stage=next;
- const labels={ready:['待机','长按 PIC K1，等小路开始听。'],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','说说你想做什么。小路会自己查工具。'],working:['正在行动','小路正在理解、查询并比较方案。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点','长按 K1 切换候选，说「第几个」确认。'],done:['对话结束','长按 PIC K1 开始下一轮。']};
+ const labels={ready:['待机',physicalHint('ready')],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','说说你想做什么。小路会自己查工具。'],working:['正在行动','小路正在理解、查询并比较方案。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点',physicalHint('pick')],done:['对话结束',physicalHint('done')]};
  const value=labels[next]||labels.ready;E('status').textContent=value[0];E('hint').textContent=value[1];
 }
 function clean(){
@@ -263,7 +269,7 @@ async function poll(){
   E('bind').hidden=armed;E('bind').disabled=binding;
   E('hw-tip').textContent=expandedKeys?(pinConfirm?'EC11 确认 · K4长按结束':'K4 长按结束'):'旧版：K1 长按';
   if(!d.active&&!armed&&!binding){E('status').textContent='连接实体按键';E('hint').textContent='初次连接点一次；之后看屏幕、按板子。';stage='ready';}
-  else if(!d.active&&stage==='ready'&&armed)setStage('ready');
+  else if(armed&&['ready','done','pick'].includes(stage))setStage(stage);
   for(const x of d.events)event(x);
   if(terminal.selection&&choices.length&&Number.isInteger(terminal.selection.index)){selected=terminal.selection.index;list('choice-list',choices);}
   else if(d.terminal&&!terminal.selection&&choices.length){choices=[];E('choices').hidden=true;}
