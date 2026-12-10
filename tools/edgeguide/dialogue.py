@@ -97,10 +97,14 @@ class OfflineASR:
             return stream.result.text.strip()
 
 class Dialogue:
-    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False):
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, journey_read=None, device_metrics=None):
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
+        # Optional callback supplied only by an explicitly authorized Journey binding.
+        # None preserves the temporary route behaviour.
+        self.journey_read=journey_read
+        self.device_metrics=device_metrics
         self.default_muted=default_muted
         self.mu=threading.RLock()
         self.compass_lock=threading.Lock()
@@ -210,6 +214,7 @@ class Dialogue:
             d['busy']=True
             d['previous']={}
             d['pending']=None
+            d.pop('chosen',None)
             d['turn']=0
             g=d['generation']
             self.emit(d,g,'WAKE',source=source,message='已唤醒')
@@ -265,6 +270,9 @@ class Dialogue:
         try:
             self.emit(d,g,'RECORDING',message='INMP441 录音中')
             samples=self.device_listen(lambda:self.valid(d,g))
+            if samples is not None and self.device_metrics:
+                metric=self.device_metrics()
+                if metric:self.emit(d,g,'AUDIO_TIMING',message='实际录音与串口回传耗时',**metric)
             if samples is None:
                 self.emit(d,g,'ERROR',message='INMP441 未获取有效语音，可手动录音或输入')
                 return
@@ -388,6 +396,18 @@ class Dialogue:
         if STOP.fullmatch(q):
             self.stop(owner)
             return None
+        if self.journey_read:
+            from journey_voice import question_kind, JourneyUnavailable
+            kind=question_kind(q)
+            if kind is not None:
+                try:
+                    result=self.tool(d,g,'CityNexus · 已授权行程',lambda:self.journey_read(owner,q),
+                        lambda x:'已读取真实行程与保护状态' if x else '尚未绑定真实行程')
+                except JourneyUnavailable as ex:
+                    return str(ex)
+                if result:
+                    self.emit(d,g,'JOURNEY_CONTEXT',message=result['text'],evidence=result['evidence'],journey_path=result['journey_path'])
+                    return result['text']
         if DEVICE_DIRECTION.search(q):
             if not self.compass:return '罗盘还没接入这个会话，不能给出朝向。'
             c=self.tool(d,g,'QMC5883P',lambda:self.compass_status(owner),
