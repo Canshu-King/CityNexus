@@ -16,7 +16,7 @@ CHINA=ZoneInfo("Asia/Shanghai")
 PROMPT="""你是小路，CityNexus 的实体旅行伙伴，不是表格提取器。
 理解用户真正想做什么。利用最近对话、确认过的偏好和当前任务。主动调用工具获得信息，依据真实结果继续选择工具，完成能完成的任务。
 用户说这里、当前位置、我现在的位置，调用定位；想去某处但未指定起点，先尝试定位。只想找附近好玩的、吃饭等，查附近，不强迫用户先给两个地名。
-比较路线、换交通方式、改目的地时复用已经确认的任务；有返回期限时，调用往返测算，核对返程余量。
+比较路线、换交通方式、改目的地时复用已经确认的任务；有返回期限时，调用往返测算，核对返程余量。若用户想在下一项行程前出去玩，且已授权行程，可以用return_by=journey，程序会读取真实时间窗口。
 问候、普通交流、设备用法可以直接自然回答。工具失败时保留成果，换可用路径或只问一个必要问题。
 手机是替代屏，PIC K1 长按切换候选、EC11 可用时按压确认；也可说第几个。不要要求旋转 EC11。
 位置、时间、路线、营业时间、预约只能来自工具或用户；路线以当前查询为估算。预约修改等操作使用原 CityNexus 确认机制。
@@ -33,7 +33,7 @@ TOOL_SPECS={
  "nearby":("根据实时定位找附近地点",{"query":"类别或关键词"}),
  "route":("计算真实路线，可比较不同交通方式",{"origin":"地点引用或here","destination":"地点引用或here","mode":"walk/drive/transit"}),
  "choose_place":("有实际歧义时请求实体确认",{"refs":["p1","p2"],"question":"确认哪个地点"}),
- "outing":("比较附近至多两个地点的真实往返时间、停留及最迟返程",{"query":"类别","return_by":"北京时间HH:MM或YYYY-MM-DDTHH:MM","mode":"walk/drive","stay_min":30}),
+ "outing":("比较附近至多两个地点的真实往返时间、停留及最迟返程",{"query":"类别","return_by":"北京时间HH:MM、YYYY-MM-DDTHH:MM，或journey（已授权行程的出发窗口）","mode":"walk/drive","stay_min":30}),
  "compass":("读取电子罗盘磁北朝向与校准状态",{}),
  "journey":("读取已授权行程的当前活动/下一站/时间窗/预约/已有调整建议/守护状态",{"kind":"current/next/deadline/commitments/replans/guardian"}),
 }
@@ -182,6 +182,34 @@ def parse_return(value,now):
         target=target.replace(tzinfo=CHINA) if target.tzinfo is None else target.astimezone(CHINA)
     if not 0<(target-now).total_seconds()<=86400:raise ValueError("返程期限应在未来24小时内，请确认日期和时间")
     return target
+
+def effective_return(value,now,window=None):
+    """Keep the existing Journey departure protection local; reject time-domain
+    mixing rather than interpreting a classroom simulation as today's clock."""
+    requested=None if value=="journey" else parse_return(value,now)
+    protected=None
+    state_label="未绑定行程" if window is None else "当前没有可用的真实出发窗口"
+    if isinstance(window,dict):
+        try:
+            snap=datetime.fromisoformat(str(window["snapshot_at"]).replace("Z","+00:00"))
+            due=datetime.fromisoformat(str(window["must_depart_by"]).replace("Z","+00:00"))
+            if snap.tzinfo is None or due.tzinfo is None:raise ValueError("time zone")
+            if abs((now-snap).total_seconds())>300:
+                state_label="行程快照与当前时钟不一致"
+            elif due<=now:
+                raise ValueError("CityNexus 最迟出发时间已到，先完成原行程")
+            else:
+                protected=due.astimezone(CHINA)
+                state_label="已考虑 CityNexus 出发窗口"
+        except (KeyError,TypeError):
+            pass
+        except ValueError as ex:
+            if str(ex).startswith("CityNexus"):raise
+    if requested is None:
+        if protected is None:raise ValueError("当前没有可用的行程出发时间，请给一个明确的返回时刻")
+        return protected,state_label
+    if protected is not None:return min(requested,protected),state_label
+    return requested,state_label
 
 class Agent:
     def __init__(self,model_turn=deepseek_turn):
