@@ -157,6 +157,11 @@ class AmapWallet:
         rows = self._call("around", lat, lon, query.strip(), radius_m=radius_m, limit=5).get("places")
         return self._places(rows)
 
+    def locate(self, point):
+        region=self._call("reverse", *to_gcj(point)).get("region")
+        if not isinstance(region,dict):raise MapUnavailable("AMAP_INVALID_RESPONSE")
+        return region
+
     def route(self, x, y, mode):
         if mode not in ("walk", "drive", "transit"):
             raise ValueError("不支持的出行方式")
@@ -176,13 +181,17 @@ class AmapWallet:
         if p == q:
             raise ValueError("起点与目的地相同")
         if mode == "transit":
-            code = y.get("citycode")
-            # Transit endpoint expects telephone-style city code, not adcode.
-            if not isinstance(code, str) or not re.fullmatch(r"[0-9]{3,4}", code):
-                raise ValueError("高德未返回有效公交城市代码")
-            if x.get("provider") != "高德地图" or x.get("citycode") != code:
-                raise ValueError("公交路线需要确认同一城市的两个高德地点")
-            raw = self._call("transit", p, q, code)
+            # Real location endpoints are reverse-geocoded to confirm the
+            # correct telephone city code; never use an assumed adcode.
+            codes=[]
+            for point in (x,y):
+                region=point if point.get("provider")=="高德地图" else self.locate(point)
+                code=region.get("citycode")
+                if _city(region.get("city"))!=_city(self.city) or not isinstance(code,str) or not re.fullmatch(r"[0-9]{3,4}",code):
+                    raise ValueError("公交路线的定位城市与查询城市不一致或城市代码不可用")
+                codes.append(code)
+            if codes[0]!=codes[1]:raise ValueError("当前公交适配仅支持同城路线")
+            raw=self._call("transit",p,q,codes[0])
         else:
             raw = self._call("walking" if mode == "walk" else "driving", p, q)
         r = raw.get("route")
