@@ -72,6 +72,26 @@ class TerminalTests(unittest.TestCase):
         self.press("M05")
         self.assertEqual(page(self.s),"home")
 
+    def test_matrix_dpad_both_directions_and_star_back(self):
+        self.press("M11")
+        self.press("M10")
+        self.press("M02")
+        self.assertEqual(self.s["terminal_menu_focus"],0)
+        self.press("M13")
+        self.assertNotIn("terminal_menu_focus",self.s)
+        self.assertEqual(page(self.s),"home")
+        self.press("M07")
+        self.assertEqual(page(self.s),"route")
+        self.press("M05")
+        self.assertEqual(page(self.s),"home")
+        set_page(self.s,"route")
+        for key in ("M02","M10"):
+            self.press(key)
+        deltas=[e["delta"] for e in self.s["events"] if e["kind"]=="SCREEN_SCROLL"]
+        self.assertEqual(deltas[-2:],[-1,1])
+        self.press("M13")
+        self.assertEqual(page(self.s),"home")
+
     def test_matrix_volume_is_global_and_does_not_select(self):
         self.s.update(active=True,pending={"decision":"d","options":[{},{}]})
         self.d.select=Mock()
