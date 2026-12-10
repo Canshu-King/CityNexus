@@ -197,6 +197,7 @@ def run_turn(dialogue,owner,d,g,q):
             if args:raise ValueError('罗盘工具不需要参数')
             r=dialogue.compass_status(owner)
             calibrated=r.get('calibrated') is True
+            emit('COMPASS_STATE',heading=r.get('heading'),calibrated=calibrated)
             return {'calibrated':calibrated,'heading':r.get('heading') if calibrated else None,
                     'reference':'磁北','summary':'已校准磁北朝向' if calibrated else '已读取罗盘，尚未校准'}
         tools['compass']=compass
