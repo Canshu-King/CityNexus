@@ -1,1 +1,110 @@
-.eg-journey{box-sizing:border-box;max-width:780px;margin:0 auto;padding:24px 18px 60px;color:#173b42;font:16px/1.55 system-ui,sans-serif;min-height:100vh;background:#f3f6f2}.eg-journey *{box-sizing:border-box}.eg-head{padding:8px 4px 18px}.eg-head h1{font-size:36px;line-height:1.1;margin:10px 0}.eg-head p{margin:12px 0}.eg-kicker,.eg-label{font-size:12px;font-weight:700;letter-spacing:.12em}.eg-kicker{margin-top:18px;color:#527b75}.eg-card{border:1px solid #d6e0db;border-radius:18px;padding:20px;margin:12px 0;background:white}.eg-card h2{font-size:24px;margin:8px 0 14px}.eg-card p{margin:8px 0}.eg-now{background:#123e43;color:#fff;border:none}.eg-next{border-left:5px solid #198477}.eg-deadline{background:#e9f4ee;padding:14px;border-radius:12px;margin:14px 0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}.eg-deadline strong{font-size:22px}.eg-row{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid #dfe9e4;padding:10px 0}.eg-row:last-child{border-bottom:0}.eg-card small{opacity:.8}.eg-journey button{border:0;background:#176e65;color:#fff;font:inherit;font-weight:650;padding:10px 16px;border-radius:10px;cursor:pointer;min-height:44px}.eg-journey button:disabled{opacity:.46;cursor:not-allowed}.eg-journey .eg-secondary{background:#e6ece7;color:#173b42}.eg-primary{width:100%;margin-top:16px}.eg-journey a{color:#186e64;text-decoration:underline}.eg-notice{background:#fff3d8;color:#624d20;padding:12px;border-radius:10px}.eg-connect{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.eg-connect input{min-width:0;flex:1;border:1px solid #9fbcb5;border-radius:8px;padding:12px;font:inherit;background:white;color:#173b42}.eg-card label{display:block;font-size:14px}.eg-journey h2,.eg-journey p,.eg-row span{overflow-wrap:anywhere}@media(max-width:480px){.eg-journey{padding:16px 12px 40px}.eg-head h1{font-size:30px}.eg-card{padding:16px}.eg-card h2{font-size:22px}.eg-row{align-items:flex-start}}
+/* CityNexus EdgeGuide — ticket-wallet visual skin.
+   Reference: frontend/edgeguide-trip-wallet/index.html @ 1476402d.
+   Scoped to EdgeGuide; no global CSS or business-logic changes. */
+.eg-journey {
+  --eg-paper: #F4F1E9;
+  --eg-ticket: #FFFDF7;
+  --eg-ink: #141414;
+  --eg-blue: #1F4FD8;
+  --eg-orange: #E4472B;
+  --eg-perf: #C9C4B6;
+  --eg-muted: #4E4C47;
+  box-sizing: border-box;
+  color-scheme: light;
+  width: min(calc(100% - 32px), 760px);
+  max-width: 100%;
+  margin: 0 auto;
+  padding: 24px 0 60px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background: var(--eg-paper);
+  color: var(--eg-ink);
+  font: 16px/1.5 "Source Han Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+}
+.eg-journey * { box-sizing: border-box; }
+.eg-head { padding: 8px 0 20px; margin-bottom: 16px; border-bottom: 4px solid var(--eg-ink); }
+.eg-head h1 { font-size: clamp(36px, 9vw, 72px); line-height: 1.05; font-weight: 850; letter-spacing: -.035em; margin: .2em 0; }
+.eg-head p { margin: 12px 0 16px; }
+.eg-kicker, .eg-label { font-size: 12px; font-weight: 800; letter-spacing: .12em; }
+.eg-kicker { margin-top: 20px; color: var(--eg-blue); }
+.eg-card {
+  position: relative;
+  border: 2px solid var(--eg-ink);
+  border-bottom: 2px dashed var(--eg-perf);
+  border-radius: 0;
+  background: var(--eg-ticket);
+  color: var(--eg-ink);
+  padding: 20px;
+  margin: 14px 0;
+}
+.eg-card h2 { margin: 8px 0 14px; font-size: clamp(22px, 5.5vw, 30px); font-weight: 800; line-height: 1.22; }
+.eg-card p { margin: 8px 0; }
+.eg-card small { font-size: 13px; color: var(--eg-muted); opacity: 1; }
+.eg-now .eg-label, .eg-next .eg-label { color: var(--eg-blue); }
+.eg-next { border-top: 5px solid var(--eg-blue); }
+.eg-deadline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 2px dashed var(--eg-perf);
+  border-bottom: 2px dashed var(--eg-perf);
+  background: var(--eg-paper);
+  padding: 16px 0;
+  margin: 16px 0;
+}
+.eg-deadline span { font-weight: 700; padding-inline: 8px; }
+.eg-deadline strong {
+  max-width: 100%;
+  font: 800 clamp(23px, 5.8vw, 38px)/1.1 ui-monospace, Consolas, monospace;
+  color: var(--eg-blue);
+  font-variant-numeric: tabular-nums;
+  padding-inline: 8px;
+  overflow-wrap: anywhere;
+}
+.eg-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--eg-perf);
+}
+.eg-row:last-child { border-bottom: 0; }
+.eg-row > * { min-width: 0; overflow-wrap: anywhere; }
+.eg-row strong { color: var(--eg-blue); }
+.eg-journey button {
+  border: 2px solid var(--eg-ink);
+  border-radius: 0;
+  background: var(--eg-ticket);
+  color: var(--eg-ink);
+  min-height: 44px;
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 750;
+  cursor: pointer;
+}
+.eg-journey .eg-primary { width: 100%; margin-top: 16px; background: var(--eg-orange); color: var(--eg-ink); }
+.eg-journey .eg-secondary { background: var(--eg-paper); color: var(--eg-ink); }
+.eg-journey button:disabled { opacity: .48; cursor: not-allowed; }
+.eg-journey button:focus-visible, .eg-journey a:focus-visible, .eg-journey input:focus-visible {
+  outline: 3px solid var(--eg-blue); outline-offset: 3px;
+}
+.eg-journey a { color: var(--eg-blue); text-decoration: underline; text-underline-offset: 3px; }
+.eg-notice { background: #FFF3D8; color: #624D20; padding: 12px; border-left: 4px solid #A46B19; border-radius: 0; }
+.eg-connect { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.eg-connect input {
+  min-width: 0; flex: 1 1 180px; max-width: 100%; min-height: 44px;
+  border: 2px solid var(--eg-ink); border-radius: 0; padding: 10px;
+  font: inherit; background: var(--eg-ticket); color: var(--eg-ink);
+}
+.eg-card label { display: block; font-size: 14px; font-weight: 700; }
+.eg-journey h1, .eg-journey h2, .eg-journey p { overflow-wrap: anywhere; }
+@media (max-width: 520px) {
+  .eg-journey { width: calc(100% - 24px); padding: 16px 0 40px; }
+  .eg-card { padding: 15px; }
+  .eg-row { align-items: flex-start; }
+  .eg-connect button { flex: 1 1 100%; }
+  .eg-deadline { align-items: flex-start; flex-direction: column; }
+}
