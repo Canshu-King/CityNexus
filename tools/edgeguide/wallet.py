@@ -122,16 +122,37 @@ def setup_dialogue():
     fallback=os.environ.get("EDGEGUIDE_VOSK_DEPS")
     if fallback:sys.path.append(fallback)
     from dialogue import Dialogue, OfflineASR
+    from functools import lru_cache
     is_device=os.environ.get('EDGEGUIDE_R41_DEVICE')=='1'
     device=None
     speak=None
+    prepare_greeting=None
     if a.voice_port:
         from voice_bridge import synthesize,playback
         if is_device:
             from r41_device import DeviceIO
             device=DeviceIO(a.voice_port)
+        greeting_text='小路在。你想去哪儿？'
+        @lru_cache(maxsize=1)
+        def greeting_audio():
+            clip=synthesize(greeting_text)
+            h=2166136261
+            for n in clip:h=((h^n)*16777619)&0xffffffff
+            return clip,h
+        def prepare_greeting(valid):
+            if not device or not valid():return False
+            if device.get_caps().get('greeting_cache') is not True:return False
+            clip,h=greeting_audio()
+            return device.preload_greeting(clip,h,valid)
         def board_speak(text,began,valid):
-            clip=synthesize(text)
+            if not valid():return
+            if text==greeting_text:
+                clip,h=greeting_audio()
+                if not valid():return
+                if device:
+                    result=device.play_greeting(clip,h,began,valid)
+                    if result is not False:return result
+            else:clip=synthesize(text)
             if not valid():return
             return playback(clip,a.voice_port,began=began,valid=valid,device=device)
         speak=board_speak
@@ -142,6 +163,8 @@ def setup_dialogue():
         arm_device=device.arm if device and os.environ.get("EDGEGUIDE_R41_NEW_PIC")=="1" else None,
         board_keyword=device.record_keyword if device else None,
         board_keyword_ready=device.keyword_ready if device else None,
+        prepare_greeting=prepare_greeting if device else None,
+        keyword_metrics=(lambda:device.last_keyword_metrics) if device else None,
         default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
     if device:device.start(d.wake_from_device)
     return d
