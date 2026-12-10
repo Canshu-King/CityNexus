@@ -196,6 +196,7 @@ class Dialogue:
         self.sessions={}
         self.arm_owner=None
         self.ec11_seen=False
+        self.terminal_hardware=None
 
     def session(self, owner):
         now=time.monotonic()
@@ -212,6 +213,8 @@ class Dialogue:
     def emit(self,d,g,kind,**args):
         with self.mu:
             if g!=d['generation']:return False
+            from terminal_control import observe
+            observe(d,kind,args)
             d['seq']+=1
             d['events'].append(dict(seq=d['seq'],turn=d['turn'],ts=time.time(),kind=kind,**args))
             d['events']=d['events'][-256:]
@@ -220,7 +223,9 @@ class Dialogue:
     def state(self,owner,after):
         with self.mu:
             d=self.session(owner)
-            return {'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
+            from terminal_control import snapshot
+            hw=self.terminal_hardware() if self.terminal_hardware else {}
+            return {'terminal':{**snapshot(d),'hardware':hw,'reasoning':bool(d.get('show_reasoning'))},'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
                 'armed':self.arm_owner==owner,'ec11_available':self.ec11_seen,'board_keyword':self.board_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
 
     def arm(self,owner,*,screen=False):
@@ -364,11 +369,25 @@ class Dialogue:
         except ValueError:return False
         return True
 
+    def screen_page(self,owner,body):
+        from terminal_control import set_page, PAGE_NAMES, notice
+        with self.mu:
+            d=self.session(owner)
+            set_page(d,body.get('page'))
+            notice(self,d,'网页备用',PAGE_NAMES[d['terminal_page']])
+            return {'page':d['terminal_page']}
+
     def display_button(self,source,action):
         # Legacy PIC CONFIRM is tied to its own journey tag; never use that
         # acknowledgement as consent to select a new search result.
-        if (source,action)!=('ec11','PRESS'):
-            return False
+        from terminal_control import KEY_ACTIONS,handle
+        if source=='pic' and action in KEY_ACTIONS:
+            with self.mu:
+                owner=self.arm_owner
+                d=self.sessions.get(owner)
+                if not d or not d.get('screen_control') or time.monotonic()-d['seen']>30:return False
+                return handle(self,owner,d,action)
+        if (source,action)!=('ec11','PRESS'):return False
         with self.mu:
             self.ec11_seen=True
             owner=self.arm_owner
@@ -377,8 +396,9 @@ class Dialogue:
                 return False
             g=d['generation']
             pending=d.get('pending')
-            if not pending or not self.valid(d,g):
-                return False
+            if not pending:
+                return handle(self,owner,d,'EC11')
+            if not self.valid(d,g):return False
             payload={'decision':pending['decision'],'index':pending.get('focus',0)}
             if d['busy']:
                 d['queued_screen_press']=payload
@@ -528,6 +548,7 @@ class Dialogue:
             d['events'].clear()
             d.update(id=secrets.token_hex(8),previous={},pending=None,preferred_mode=None,show_reasoning=False,turn=0)
             d.pop('chosen',None)
+            d.pop('terminal_reply',None)
             if self.agent:
                 from xiaolu_bridge import clear_memory
                 clear_memory(self,owner,d)
