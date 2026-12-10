@@ -20,6 +20,7 @@
 
 #define RATE 16000u
 #define PCM_CHUNK 768u
+#define PCM_CHUNK_MAX 1536u
 #define RECORD_MIN_MS 500u
 #define RECORD_MAX_MS 4000u
 #define RETAIN_US (90LL*1000000LL)
@@ -42,7 +43,7 @@ static StaticSemaphore_t lock_store;
 static i2c_master_bus_handle_t mag_bus;
 static i2c_master_dev_handle_t mag_dev;
 static bool mag_configured;
-static char encoded[PCM_CHUNK*4u/3u+4u];
+static char encoded[PCM_CHUNK_MAX*4u/3u+4u];
 
 static unsigned uint_field(const cJSON *msg,const char *name,unsigned invalid,unsigned limit) {
     const cJSON *v=cJSON_GetObjectItemCaseSensitive(msg,name);
@@ -194,6 +195,8 @@ static void rec_status(const char *id) {
 }
 static void rec_chunk(const cJSON *msg,const char *id) {
     unsigned offset=uint_field(msg,"offset",UINT_MAX,RECORD_MAX_MS*RATE/500u);
+    unsigned limit=uint_field(msg,"limit",PCM_CHUNK,PCM_CHUNK_MAX);
+    if(limit<2u || (limit&1u))limit=PCM_CHUNK;
     unsigned bytes=0;size_t wrote=0;bool eof=false;const char *err=NULL;
     if(!guard)err="MIC_UNAVAILABLE";
     else {
@@ -202,7 +205,7 @@ static void rec_chunk(const cJSON *msg,const char *id) {
         else if(offset>=r.bytes || (offset&1u))err="BAD_OFFSET";
         else {
             bytes=r.bytes-offset;
-            if(bytes>PCM_CHUNK)bytes=PCM_CHUNK;
+            if(bytes>limit)bytes=limit;
             eof=offset+bytes==r.bytes;
             if(mbedtls_base64_encode((uint8_t*)encoded,sizeof(encoded),&wrote,((uint8_t*)r.data)+offset,bytes))err="BASE64_ERROR";
         }
