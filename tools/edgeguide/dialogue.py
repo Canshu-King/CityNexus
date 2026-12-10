@@ -1,6 +1,7 @@
 """EdgeGuide R4.1: bounded, cancellable temporary-route dialogue (no Journey mutations)."""
 import base64
 import struct
+from difflib import SequenceMatcher
 import re
 import secrets
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 from tts_provider import GREETING as BOARD_GREETING
 from deepseek_intent import ModelUnavailable, STATUS_MESSAGES
 
-CURRENT_PLACES = {'当前位置','现在的位置','我现在的位置','我的位置','这里','这儿','原地','当前所在位置'}
+CURRENT_PLACES = {'当前位置','现在的位置','我现在的位置','我的位置','这个位置','我这个位置','我所在的位置','这里','这儿','原地','当前所在位置'}
 CURRENT_QUERY = re.compile(r'^(?:请|帮我|给我)?(?:用|从|由)(?:我)?(?:的)?(当前位置|现在的位置|我的位置|这里|这儿|原地|当前所在位置)')
 WHERE_AM_I = re.compile(r'^(?:小路[，, ]*)?(?:我)?(?:现在|目前)?(?:在|是)(?:哪儿|哪里|哪[个裡里])(?:啊|呀|呢)?[？?。！!]?$')
 
@@ -30,7 +31,36 @@ DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还�
 VOICE_CHOICE = re.compile(r'^(?:选|选择|就选)?\s*第\s*([一二两三四五六七八九1-9])\s*(?:个|项)?[。！!\s]*$')
 TTL = 180
 MAX_SESSIONS = 8
-SPOKEN_PROGRESS_DELAY = 2.0
+SPOKEN_PROGRESS_DELAY = 4.5
+ORIGIN_ONLY=re.compile(r'^(?:从|起点(?:是|设成)?|我(?:现在|目前)?在)(.{2,55})$')
+DEST_ONLY=re.compile(r'^(?:我)?(?:(?:想|要|要想)?(?:去|到)|目的地(?:是|设成)?)(.{2,55})$')
+BARE_PLACE=re.compile(r'^[a-zA-Z0-9\u4e00-\u9fff·（）()\-]{2,40}$')
+SCHOOL_FRAGMENT=re.compile(r'(?:职业技术|职业教育|科技|工业|师范).{0,6}(?:院|示范|师范|大学|学院|学校)$')
+def spoken_text(q):
+    return re.sub(r'^(?:(?:小路|嗯+|呃+|啊+|那个)[，,、 ]*)+', '', q.strip(' ，,。？?！!'))
+
+def current_only(q):
+    q=spoken_text(q)
+    for tail in sorted(CURRENT_PLACES,key=len,reverse=True):
+        if q.endswith(tail) and re.fullmatch(r'(?:我|就|现在|当前|目前|是|在|从|用|按|[，, ])*',q[:-len(tail)]):
+            return True
+    return False
+
+def slot_intent(q,previous):
+    if current_only(q):return {'origin':'当前位置','destination':None,'mode':None}
+    q=spoken_text(q)
+    if EXPLICIT.search(q):return None
+    for role,pattern in (('origin',ORIGIN_ONLY),('destination',DEST_ONLY)):
+        m=pattern.fullmatch(q)
+        if m and not re.search(r'怎么|哪里|哪儿|多久|能不能|要不要',m[1]):
+            return {'origin':None,'destination':None,'mode':None,role:clean_place(m[1])}
+    role=previous.get('waiting')
+    if role not in ('origin','destination') or not BARE_PLACE.fullmatch(q):return None
+    if re.search(r'为什么|怎么|哪里|哪儿|多久|好不好|什么|怎么办|等一下',q):return None
+    if role=='origin' and previous.get('destination') and SequenceMatcher(None,q,previous['destination']).ratio()>=.75:
+        role='destination'
+    return {'origin':None,'destination':None,'mode':None,role:q}
+
 
 def clean_place(v):
     v=re.sub(r'(?:怎么走|怎么去|步行要多久|要多久|路线)$','',v.strip(' ，,。？?！!'))
@@ -63,7 +93,9 @@ def nearby_category(query):
 
 
 def speech_intent(query, model, previous):
-    q=query.strip(' ，,。？?！!')
+    q=spoken_text(query)
+    slot=slot_intent(q,previous)
+    if slot:return slot
     m=EXPLICIT.search(q)
     if m:
         raw_mode=m.group('travel_mode') or q[:m.start()]
@@ -72,7 +104,7 @@ def speech_intent(query, model, previous):
     m=FOLLOW.fullmatch(q)
     if m and previous.get('origin'):
         return {'origin':None,'destination':clean_place(m[1]),'mode':previous.get('mode','walk')}
-    return model({'query':query})
+    return model({'query':query,'waiting_for':previous.get('waiting')})
 
 class OfflineASR:
     def __init__(self, model_dir):
@@ -585,6 +617,9 @@ class Dialogue:
 
     def solve(self,owner,d,g,q):
         prev=d['previous']
+        q=q.strip()
+        if len(spoken_text(q))<2:
+            return None
         if STOP.fullmatch(q):
             self.stop(owner)
             return None
@@ -671,7 +706,7 @@ class Dialogue:
             return STATUS_MESSAGES[ex.code]
         except Exception:
             return '没有读出起点和目的地。你可以说「从某地到某地」。'
-        explicit_current=bool(CURRENT_QUERY.search(q)) or intent.get('origin') in CURRENT_PLACES
+        explicit_current=bool(CURRENT_QUERY.search(spoken_text(q))) or intent.get('origin') in CURRENT_PLACES
         if explicit_current:
             intent['origin']='当前位置'
         selected_mode=intent.get('mode') or prev.get('mode') or d.get('preferred_mode') or 'walk'
@@ -684,15 +719,22 @@ class Dialogue:
         origin=intent.get('origin') or prev.get('origin')
         dest=intent.get('destination') or prev.get('destination')
         if not origin or not dest:
+            missing='origin' if not origin else 'destination'
             with self.mu:
-                if self.valid(d,g):d['previous']={**prev,'origin':origin,'destination':dest}
-            return '请再告诉我'+('从哪里出发。' if not origin else '目的地在哪里。')
+                if self.valid(d,g):d['previous']={'origin':origin,'destination':dest,'waiting':missing,'mode':selected_mode}
+            if origin=='当前位置':return '好，从当前位置出发。你要去哪儿？'
+            if dest:return f'目的地记为「{dest}」。你可以说「从这里出发」，或说一个起点。'
+            return '你要去哪儿？可以先说目的地。'
         mode=selected_mode
+        with self.mu:
+            if not self.valid(d,g):return None
+            d['previous']={'origin':origin,'destination':dest,'mode':mode}
         if mode=='transit' and not self.map_city:return '公交和地铁路线需要开启高德地图。'
         with self.mu:
             chosen=d.pop("chosen",{})
         out={}
-        for k,v in (('origin',origin),('destination',dest)):
+        order=(('destination',dest),('origin',origin)) if origin=='当前位置' else (('origin',origin),('destination',dest))
+        for k,v in order:
             if k=='origin' and v=='当前位置':
                 if not self.live_position:
                     return '尚未连接定位。请先说出发地。'
@@ -701,6 +743,9 @@ class Dialogue:
                         lambda x: '采用'+x['source']+'作为起点')
                     out[k]=loc['key']
                 except ValueError as ex:
+                    with self.mu:
+                        if self.valid(d,g):
+                            d['previous'].update(waiting='origin',destination=chosen.get('destination',{}).get('name') or dest)
                     return str(ex)
                 continue
             if k in chosen:
@@ -713,6 +758,14 @@ class Dialogue:
                 if self.map_city:return str(ex)[:80]
                 raise
             matched=[h for h in hits if exact_place(v,h)]
+            if self.map_city and not matched and SCHOOL_FRAGMENT.search(v):
+                stem=re.sub(r'(?:示范|师范|大学|学院|学校|院)$','',v)
+                alternative=re.sub(r'示范(?=$|大学|学院|学校|校区)','师范',v) if '示范' in v else stem
+                if len(alternative)>=6 and alternative!=v:
+                    extra=self.tool(d,g,'高德地图 · 地名复查',
+                        lambda:self.lookup(alternative,owner),lambda h:f'返回 {len(h)} 个地点')
+                    possible=[h for h in extra if re.search('大学|学院|学校|职业技术师范',h['name'])]
+                    hits=possible or hits or extra
             if not self.map_city and not matched and ' ' not in v and len(v)>=4:
                 alternative=v[:2]+' '+v[2:]
                 extra=self.tool(d,g,'Photon · 地名复查',lambda:self.lookup(alternative,owner),
@@ -725,10 +778,10 @@ class Dialogue:
                     decision=secrets.token_hex(6)
                     with self.mu:
                         if not self.valid(d,g):return None
-                        d['pending']={'role':k,'options':options,'query':q,'chosen':chosen,'decision':decision}
+                        d['pending']={'role':k,'options':options,'query':f'从{origin}去{dest}','chosen':chosen,'decision':decision}
                     self.emit(d,g,'TASK_NEEDS_DECISION',message='需要确认地点：'+v,decision=decision,
                         options=[(h['area']+' '+h['name']+' '+h.get('locality','')).strip() for h in options])
-                return '请在屏幕查看地点，可以直接说第几个。' if options else '没找到这个地点，请说完整地名。'
+                return '我在屏幕列了相近地点。说「第几个」就可以确认。' if options else '没找到「'+v+'」。我保留另一端，你可以补充完整地名。'
             chosen[k]=matched[0]
             out[k]=matched[0]['key']
         try:

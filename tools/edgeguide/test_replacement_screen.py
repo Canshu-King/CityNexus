@@ -124,5 +124,35 @@ class TypedConversationTests(unittest.TestCase):
             d.solve(owner,session,0,"我要找个博物馆")
             self.assertEqual(show,any(e.get("message")==emitted for e in session["events"]))
 
+
+class RealSpeechRepairTests(unittest.TestCase):
+    def test_hesitant_location_then_misheard_school_is_not_four_missing_origin_prompts(self):
+        gps=Mock(side_effect=ValueError('板载 GPS 尚未定位，可授权手机定位。'))
+        school={'key':'edu-1','name':'天津职业技术师范大学','area':'天津','locality':'津南区'}
+        geocode=Mock(side_effect=lambda name,owner: [school] if name=='天津职业技术' else [])
+        model=Mock(side_effect=AssertionError('slot should be inferred without calling model'))
+        d=Dialogue(lookup=geocode,plan=Mock(),model=model,speak=None,stt=None,
+                   live_position=gps,map_city='天津市')
+        session=d.session('display');session.update(active=True)
+        self.assertIn('从当前位置出发',d.solve('display',session,0,'呃，我就用现在我这个位置。'))
+        self.assertIsNone(d.solve('display',session,0,'我。'))
+        self.assertIn('相近地点',d.solve('display',session,0,'天津职业技术院。'))
+        choices=[e for e in session['events'] if e['kind']=='TASK_NEEDS_DECISION']
+        self.assertIn('天津职业技术师范大学',choices[-1]['options'][0])
+        self.assertIn('GPS 尚未定位',d.solve('display',session,0,'第一个。'))
+        self.assertEqual(session['previous']['origin'],'当前位置')
+        self.assertEqual(session['previous']['destination'],'天津职业技术师范大学')
+        model.assert_not_called()
+        d.plan.assert_not_called()
+
+    def test_followup_place_fills_origin_instead_of_overwriting_destination(self):
+        hits=lambda name,owner:[{'key':name,'name':name,'area':'天津','locality':''}]
+        plan=Mock(return_value={'destination':'津湾广场','meters':700,'time_min':10})
+        d=Dialogue(lookup=hits,plan=plan,model=Mock(side_effect=AssertionError()),speak=None,stt=None,map_city='天津市')
+        session=d.session('display');session.update(active=True)
+        self.assertIn('目的地记为',d.solve('display',session,0,'我想去津湾广场。'))
+        self.assertIn('10分钟',d.solve('display',session,0,'天津站。'))
+        self.assertEqual(plan.call_args.args[0],dict(origin='天津站',destination='津湾广场',mode='walk'))
+
 if __name__=="__main__":
     unittest.main()
