@@ -57,6 +57,23 @@ class OfflineASR:
         self.vosk=None
         self.lock=threading.Lock()
 
+    def warmup(self):
+        # Initialize the actual offline recognizer before arming microphone capture.
+        # No microphone samples or synthetic transcripts are needed.
+        if not self.dir:
+            raise RuntimeError('本机中文转写模型未配置')
+        with self.lock:
+            if (self.dir/'am'/'final.mdl').is_file():
+                if self.vosk is None:
+                    from vosk import Model, SetLogLevel
+                    SetLogLevel(-1)
+                    self.vosk=Model(str(self.dir))
+            elif self.rec is None:
+                import sherpa_onnx
+                self.rec=sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                    model=str(self.dir/'model.int8.onnx'),tokens=str(self.dir/'tokens.txt'),
+                    language='zh',use_itn=True,num_threads=2,debug=False)
+
     def __call__(self, samples, rate=16000):
         if not 4000<=len(samples)<=16000*12 or not 8000<=rate<=48000:
             raise ValueError('录音长度或采样率超出范围')
@@ -180,6 +197,12 @@ class Dialogue:
         def valid():
             with self.mu:return lease() and not d['active'] and not d['busy']
         try:
+            if valid():
+                with self.mu:
+                    if lease():self.emit(d,d['generation'],'WAKE_PREPARING',message='准备离线识别与问候语，尚未开始待机录音')
+                warmup=getattr(self.stt,'warmup',None)
+                if warmup:
+                    warmup()
             if self.prepare_greeting and valid():
                 try:
                     cached=self.prepare_greeting(valid)
@@ -188,6 +211,8 @@ class Dialogue:
                 except Exception:
                     with self.mu:
                         if lease():self.emit(d,d['generation'],'WAKE_CACHE',message='问候语缓存不可用，保留原播报方式')
+            with self.mu:
+                if valid():self.emit(d,d['generation'],'WAKE_READY',message='板载唤醒准备就绪，等待你好小路')
             while True:
                 with self.mu:
                     if not lease():break
