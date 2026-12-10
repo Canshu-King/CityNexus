@@ -1,0 +1,51 @@
+param(
+ [string]$CityNexusHome='D:\moodle\CityNexus',
+ [string]$SerialPort='COM6',
+ [string]$IdfPython,
+ [string]$SpeechModel,
+ [switch]$DeviceFirmware,
+ [switch]$NewPic,
+ [switch]$Quiet,
+ [switch]$NoBoard,
+ [switch]$NoBrowser
+)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path "$PSScriptRoot\..\..").Path
+$state=Join-Path $env:LOCALAPPDATA 'CityNexus-EdgeGuide-R41'
+$py=Join-Path $CityNexusHome '.venv\Scripts\python.exe'
+if(!(Test-Path -LiteralPath $py)){throw 'CityNexus Python environment not found.'}
+if($SerialPort -notmatch '^COM[0-9]+$'){throw 'Invalid serial port.'}
+$url='http://127.0.0.1:8769/edgeguide-wallet/dialog'
+if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyContinue){
+ $p=Invoke-WebRequest $url -TimeoutSec 3
+ if($p.Content -notmatch 'id="subtitles"'){throw 'Port 8769 is occupied by another app.'}
+ if(!$NoBrowser){Start-Process $url}
+ $url; return
+}
+New-Item -ItemType Directory -Force -Path $state|Out-Null
+$env:PYTHONUTF8='1'
+$env:PYTHONPATH="$repo\backend"
+$env:EDGEGUIDE_R41='1'
+$env:EDGEGUIDE_R41_QUIET=if($Quiet){'1'}else{'0'}
+$env:EDGEGUIDE_R41_NEW_PIC=if($NewPic){'1'}else{'0'}
+$env:EDGEGUIDE_R41_DEVICE=if($DeviceFirmware -and !$NoBoard){'1'}else{'0'}
+$env:EDGEGUIDE_DEPS=Join-Path $state 'deps'
+if(!$SpeechModel){$SpeechModel=Join-Path $state 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'}
+$env:EDGEGUIDE_STT_MODEL=if(Test-Path (Join-Path $SpeechModel 'model.int8.onnx')){$SpeechModel}else{''}
+if($IdfPython -and !$NoBoard){
+ $serialPath=& $IdfPython -c "from pathlib import Path; import serial; print(Path(serial.__file__).resolve().parent.parent.as_posix())"
+ if($LASTEXITCODE -or !(Test-Path -LiteralPath $serialPath)){throw 'IDF serial package not found.'}
+ $env:EDGEGUIDE_SERIAL_PATH=$serialPath
+}
+$arg=('"'+(Join-Path $PSScriptRoot 'wallet.py')+'" --port 8769')
+if(!$NoBoard){$arg+=' --voice-port '+$SerialPort}
+$job=Start-Process $py -ArgumentList $arg -WorkingDirectory $repo -WindowStyle Hidden -RedirectStandardOutput "$state\dialog.out" -RedirectStandardError "$state\dialog.err" -PassThru
+$ready=$false
+for($i=0;$i -lt 20;$i++){
+ if($job.HasExited){break}
+ try{if((Invoke-WebRequest $url -TimeoutSec 2).StatusCode -eq 200){$ready=$true;break}}catch{}
+ Start-Sleep -Milliseconds 350
+}
+if(!$ready){throw "R4.1 not running; see $state\dialog.err."}
+if(!$NoBrowser){Start-Process $url}
+$url

@@ -49,9 +49,11 @@ try {
             if not 0<n<=64000: raise RuntimeError('播报超过 8 秒，请缩短地点名称')
             return w.readframes(n)
 
-def playback(data,port):
+def playback(data,port,began=None,valid=lambda:True,device=None):
     h=2166136261
     for n in data: h=((h^n)*16777619)&0xffffffff
+    if device:
+        return device.play(data,h,began,valid)
     s=serial.Serial(None,115200,timeout=.2,write_timeout=2)
     s.port=port;s.dtr=False;s.rts=False
     s.open()
@@ -72,8 +74,10 @@ def playback(data,port):
         for i in range(0,len(data),300):
             chunk=data[i:i+300]
             send('VOICE DATA '+chunk.hex());expect(f'VOICE GOT {i+len(chunk)}')
+        if not valid():return
         send('VOICE PLAY')
         expect(f'VOICE PLAYING {len(data)}')
+        if began:began()
         expect('VOICE DONE ESP_OK',len(data)/8000+3)
         return {'samples':len(data),'elapsed_audio_s':round(len(data)/8000,2),'board':'VOICE DONE ESP_OK'}
     finally:s.close()

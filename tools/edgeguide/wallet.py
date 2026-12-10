@@ -1,4 +1,4 @@
-import argparse, asyncio, hmac, json, re, secrets, threading, time
+import os, argparse, asyncio, hmac, json, re, secrets, threading, time
 from http.cookies import SimpleCookie
 from datetime import datetime,timedelta
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -114,10 +114,41 @@ def voice(body,owner):
     return speak(plan,a.voice_port)
 
 
+
+def setup_dialogue():
+    import sys
+    dep=os.environ.get("EDGEGUIDE_DEPS")
+    if dep:sys.path.append(dep)
+    fallback=os.environ.get("EDGEGUIDE_VOSK_DEPS")
+    if fallback:sys.path.append(fallback)
+    from dialogue import Dialogue, OfflineASR
+    is_device=os.environ.get('EDGEGUIDE_R41_DEVICE')=='1'
+    device=None
+    speak=None
+    if a.voice_port:
+        from voice_bridge import synthesize,playback
+        if is_device:
+            from r41_device import DeviceIO
+            device=DeviceIO(a.voice_port)
+        def board_speak(text,began,valid):
+            clip=synthesize(text)
+            if not valid():return
+            playback(clip,a.voice_port,began=began,valid=valid,device=device)
+        if os.environ.get('EDGEGUIDE_R41_QUIET')!='1':speak=board_speak
+    d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
+        speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL')),
+        compass=device.compass if device else None,
+        device_listen=device.record if device else None,
+        arm_device=device.arm if device and os.environ.get("EDGEGUIDE_R41_NEW_PIC")=="1" else None)
+    if device:device.start(d.wake_from_device)
+    return d
+dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
+dialog_html=(folder/'dialogue.html').read_bytes() if dialogue else b''
+
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
-    def answer(self,code,data=None,cookie=None):
-        raw=page if data is None else json.dumps(data,ensure_ascii=False).encode()
+    def answer(self,code,data=None,cookie=None,html=None):
+        raw=(page if html is None else html) if data is None else json.dumps(data,ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header('Content-Type','text/html; charset=utf-8' if data is None else 'application/json; charset=utf-8')
         self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer')
@@ -128,10 +159,45 @@ class H(BaseHTTPRequestHandler):
         v=c.get('edgeguide_sid');s=v.value if v else ''
         return s if re.fullmatch(r'[A-Za-z0-9_-]{32}',s) else None
     def do_GET(self):
+        if dialogue and self.path==root+'dialog':
+            return self.answer(200,cookie=self.owner() or secrets.token_urlsafe(24),html=dialog_html)
+        if dialogue and self.path.startswith(root+'dialog-events?after='):
+            try:
+                owner=self.owner()
+                if not owner:return self.answer(403,{'error':'请先进入语音票夹'})
+                after=int(self.path.split('after=',1)[1])
+                return self.answer(200,dialogue.state(owner,after))
+            except ValueError:return self.answer(422,{'error':'会话参数无效'})
+
         if self.path==root:self.answer(200,cookie=self.owner() or secrets.token_urlsafe(24))
         else:self.send_error(404)
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
+
+        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select'):
+            try:
+                owner=self.owner()
+                if not owner or self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':
+                    return self.answer(403,{'error':'请打开本机语音票夹'})
+                self.connection.settimeout(5)
+                n=int(self.headers.get('Content-Length','0'))
+                if not 0<n<520000 or (f!='dialog-submit' and n>128):raise ValueError('请求大小无效')
+                b=json.loads(self.rfile.read(n))
+                if not isinstance(b,dict):raise ValueError('请求格式无效')
+                if f=='dialog-compass':
+                    if not dialogue.compass:return self.answer(409,{'error':'未连接 R4.1 罗盘固件'})
+                    c=dialogue.compass()
+                    return self.answer(200,{k:c.get(k) for k in ('chip','heading','x','y','z','calibrated')})
+                if f=='dialog-submit':dialogue.submit(owner,b)
+                elif f=='dialog-select':dialogue.select(owner,b)
+                elif f=='dialog-record':dialogue.record_one(owner)
+                elif f=='dialog-start':dialogue.start(owner)
+                elif f=='dialog-stop':dialogue.stop(owner)
+                else:dialogue.arm(owner)
+                return self.answer(200,{'ok':True})
+            except ValueError as ex:return self.answer(422,{'error':str(ex)[:120]})
+            except Exception:return self.answer(503,{'error':'语音会话当前不可用'})
+
         if f not in ('search','position','route','push','intent','voice') or self.headers.get('X-EdgeGuide')!='1' or self.headers.get('Transfer-Encoding'):self.send_error(404);return
         try:
             owner=self.owner()

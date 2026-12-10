@@ -1,0 +1,377 @@
+"""EdgeGuide R4.1: bounded, cancellable temporary-route dialogue (no Journey mutations)."""
+import base64
+import re
+import secrets
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+PROMPT = '我在。你现在在哪里，想去哪儿？'
+DEVICE = 'INMP441'
+FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
+EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:走到|步行到|到|去|前往)(.{2,55})$')
+STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
+ETA = re.compile(r'^(?:还要|需要|得走|步行|还有)?(?:多久|多少分钟|多长时间)[？?。]?$')
+DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还是向右')
+TTL = 180
+MAX_SESSIONS = 8
+
+def clean_place(v):
+    v=re.sub(r'(?:怎么走|怎么去|步行要多久|要多久|路线)$','',v.strip(' ，,。？?！!'))
+    return v.strip(' ，,。？?！!') or None
+
+def exact_place(label, hit):
+    norm=lambda q: re.sub(r'[\s·,，]+','',q or '').casefold()
+    q,n=norm(label),norm(hit.get('name'))
+    if n and q==n:return True
+    for area in hit.get('area','').split(' · '):
+        city=norm(area)
+        # Match measured provider fields, never infer a city solely from the user text.
+        if city and city not in ('中国','china') and q in (city+n,city.removesuffix('市')+n):
+            return True
+    return False
+
+
+def speech_intent(query, model, previous):
+    q=query.strip(' ，,。？?！!')
+    m=EXPLICIT.search(q)
+    if m:
+        return {'origin':clean_place(m[1]),'destination':clean_place(m[2]),
+                'mode':'drive' if re.search('开车|驾车',q) else 'walk'}
+    m=FOLLOW.fullmatch(q)
+    if m and previous.get('origin'):
+        return {'origin':None,'destination':clean_place(m[1]),'mode':previous.get('mode','walk')}
+    return model({'query':query})
+
+class OfflineASR:
+    def __init__(self, model_dir):
+        self.dir=Path(model_dir) if model_dir else None
+        self.rec=None
+        self.vosk=None
+        self.lock=threading.Lock()
+
+    def __call__(self, samples, rate=16000):
+        if not 4000<=len(samples)<=16000*12 or not 8000<=rate<=48000:
+            raise ValueError('录音长度或采样率超出范围')
+        if not self.dir:
+            raise RuntimeError('本机中文转写模型未配置，可用文字继续')
+        if (self.dir/'am'/'final.mdl').is_file():
+            from vosk import KaldiRecognizer, Model, SetLogLevel
+            import json
+            import array
+            pcm=array.array('h',(round(max(-1,min(1,x))*32767) for x in samples))
+            with self.lock:
+                if self.vosk is None:
+                    SetLogLevel(-1)
+                    self.vosk=Model(str(self.dir))
+                rec=KaldiRecognizer(self.vosk,float(rate))
+                parts=[]
+                raw=pcm.tobytes()
+                for off in range(0,len(raw),8000):
+                    if rec.AcceptWaveform(raw[off:off+8000]):
+                        parts.append(json.loads(rec.Result()).get('text',''))
+                parts.append(json.loads(rec.FinalResult()).get('text',''))
+                return ''.join(''.join(parts).split())
+
+        import numpy as np
+        import sherpa_onnx
+        a=np.asarray(samples,dtype=np.float32)
+        if not np.isfinite(a).all():
+            raise ValueError('录音样本无效')
+        if float(np.sqrt(np.mean(a*a))) < .0015:
+            return ''
+        with self.lock:
+            if self.rec is None:
+                self.rec=sherpa_onnx.OfflineRecognizer.from_sense_voice(
+                    model=str(self.dir/'model.int8.onnx'),tokens=str(self.dir/'tokens.txt'),
+                    language='zh',use_itn=True,num_threads=2,debug=False)
+            stream=self.rec.create_stream()
+            stream.accept_waveform(rate,a)
+            self.rec.decode_stream(stream)
+            return stream.result.text.strip()
+
+class Dialogue:
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None):
+        self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
+        self.compass,self.device_listen=compass,device_listen
+        self.arm_device=arm_device
+        self.mu=threading.RLock()
+        self.sessions={}
+        self.arm_owner=None
+
+    def session(self, owner):
+        now=time.monotonic()
+        for key,d in list(self.sessions.items()):
+            if now-d['seen']>TTL and not d['busy']:del self.sessions[key]
+        if owner not in self.sessions:
+            if len(self.sessions)>=MAX_SESSIONS:raise ValueError('语音会话已满')
+            self.sessions[owner]=dict(id=secrets.token_hex(8),active=False,busy=False,
+                generation=0,seq=0,turn=0,events=[],seen=now,previous={},pending=None)
+        d=self.sessions[owner]
+        d['seen']=now
+        return d
+
+    def emit(self,d,g,kind,**args):
+        with self.mu:
+            if g!=d['generation']:return False
+            d['seq']+=1
+            d['events'].append(dict(seq=d['seq'],turn=d['turn'],ts=time.time(),kind=kind,**args))
+            d['events']=d['events'][-64:]
+            return True
+
+    def state(self,owner,after):
+        with self.mu:
+            d=self.session(owner)
+            return {'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
+                'armed':self.arm_owner==owner,'events':[x for x in d['events'] if x['seq']>after]}
+
+    def arm(self,owner):
+        if not self.arm_device:raise ValueError("当前未启用新版 PIC 唤醒；可用手动开始")
+        with self.mu:
+            d=self.session(owner)
+            if self.arm_owner not in (None,owner) and self.arm_owner in self.sessions:
+                if time.monotonic()-self.sessions[self.arm_owner]['seen']<30:
+                    raise ValueError('设备已绑定到另一个活动窗口')
+            self.arm_owner=owner
+        try:self.arm_device()
+        except Exception:
+            with self.mu:
+                if self.arm_owner==owner:self.arm_owner=None
+            raise ValueError("板端未确认开启唤醒；请检查新版固件和 PIC")
+        self.emit(d,d['generation'],'READY',message='已开启唤醒轮询；等待真实 PIC 按键')
+
+    def wake_from_device(self,detail='PIC K1'):
+        with self.mu:
+            owner=self.arm_owner
+            if not owner or owner not in self.sessions or time.monotonic()-self.sessions[owner]['seen']>30:
+                return False
+        try:self.start(owner,source=detail)
+        except ValueError:return False
+        return True
+
+    def valid(self,d,g):
+        with self.mu:
+            return g==d['generation'] and d['active']
+
+    def start(self,owner,source='网页（手动替代）'):
+        with self.mu:
+            d=self.session(owner)
+            if d['busy'] or d['active']:raise ValueError('当前对话仍在进行，请先结束')
+            d['id']=secrets.token_hex(8)
+            d['events'].clear()
+            d['generation']+=1
+            d['active']=True
+            d['busy']=True
+            d['previous']={}
+            d['pending']=None
+            d['turn']=0
+            g=d['generation']
+            self.emit(d,g,'WAKE',source=source,message='已唤醒')
+        threading.Thread(target=self.greeting,args=(owner,d,g,source),daemon=True).start()
+
+    def stop(self,owner):
+        with self.mu:
+            d=self.session(owner)
+            d['generation']+=1
+            d['active']=False
+            # Existing work owns resources until it unwinds, but may no longer publish or act.
+            d['pending']=None
+            self.emit(d,d['generation'],'IDLE',message='对话结束')
+
+    def finish(self,d,g):
+        with self.mu:
+            d['busy']=False
+            if self.valid(d,g):self.emit(d,g,'LISTENING',message='可继续下一轮')
+
+    def audio(self,d,g,text):
+        if not self.valid(d,g):return
+        self.emit(d,g,'ASSISTANT_TEXT',message=text)
+        if self.speak:
+            try:
+                def started():
+                    if not self.valid(d,g):return False
+                    return self.emit(d,g,'SPEAKING',message='板端开始播放')
+                self.speak(text,started,lambda:self.valid(d,g))
+                self.emit(d,g,'SPOKEN',message='板端确认播放完成')
+            except Exception:
+                self.emit(d,g,'AUDIO_UNAVAILABLE',message='实体播报未确认，保留字幕')
+
+    def greeting(self,owner,d,g,source):
+        try:self.audio(d,g,PROMPT)
+        finally:self.finish(d,g)
+        if self.device_listen and source.startswith("PIC"):
+            for _ in range(10):
+                if not self.valid(d,g) or not self.device_capture(owner,d,g):break
+
+    def device_capture(self,owner,d,g):
+        with self.mu:
+            if d['busy'] or not self.valid(d,g):return
+            d['busy']=True
+            d['turn']+=1
+        delegated=False
+        try:
+            self.emit(d,g,'RECORDING',message='INMP441 录音中')
+            samples=self.device_listen(lambda:self.valid(d,g))
+            if samples is None:
+                self.emit(d,g,'ERROR',message='INMP441 未获取有效语音，可手动录音或输入')
+                return
+            delegated=True
+            return self.run(owner,d,g,DEVICE,samples,None)
+        except Exception:
+            self.emit(d,g,'ERROR',message='实体麦克风当前不可用，可手动录音或输入')
+        finally:
+            if not delegated:self.finish(d,g)
+
+    def record_one(self,owner):
+        if not self.device_listen:raise ValueError('需要新版 ESP32 录音固件')
+        with self.mu:
+            d=self.session(owner)
+            if not d['active'] or d['busy']:raise ValueError('等到听取状态再录音')
+            g=d['generation']
+        threading.Thread(target=self.device_capture,args=(owner,d,g),daemon=True).start()
+
+    def select(self,owner,body):
+        with self.mu:
+            d=self.session(owner)
+            pending=d['pending']
+            if not d['active'] or d['busy'] or not pending or body.get('decision')!=pending['decision']:
+                raise ValueError('这个地点选择已过期')
+            index=body.get('index')
+            if type(index) is not int or not 0<=index<len(pending['options']):
+                raise ValueError('选择项无效')
+            d['pending']=None
+            d['chosen']={**pending['chosen'],pending['role']:pending['options'][index]}
+            d['busy']=True
+            d['turn']+=1
+            g=d['generation']
+        threading.Thread(target=self.run,args=(owner,d,g,'地点确认',None,pending['query']),daemon=True).start()
+
+
+    def submit(self,owner,body):
+        source=body.get('source')
+        query=body.get('text')
+        samples=None
+        if isinstance(query,str):
+            source='文字输入'
+            query=query.strip()
+            if not 2<=len(query)<=100:raise ValueError('请输入 2 到 100 个字')
+        elif source=='浏览器麦克风':
+            raw=body.get('pcm')
+            if not isinstance(raw,str) or len(raw)>512000:raise ValueError('录音过长')
+            pcm=base64.b64decode(raw,validate=True)
+            if len(pcm)%2:raise ValueError('录音帧无效')
+            import array
+            samples=array.array('h');samples.frombytes(pcm)
+            samples=[x/32768 for x in samples]
+            query=None
+        else:raise ValueError('未识别的输入来源')
+        with self.mu:
+            d=self.session(owner)
+            if not d['active'] or d['busy']:raise ValueError('当前还不能接收下一轮')
+            d['pending']=None
+            d['chosen']={}
+            d['busy']=True
+            d['turn']+=1
+            g=d['generation']
+        threading.Thread(target=self.run,args=(owner,d,g,source,samples,query),daemon=True).start()
+
+    def tool(self,d,g,name,call,summary):
+        if not self.valid(d,g):raise RuntimeError('cancelled')
+        self.emit(d,g,'TOOL_STARTED',tool=name,message='正在调用')
+        t=time.monotonic()
+        try:
+            result=call()
+            if not self.valid(d,g):raise RuntimeError('cancelled')
+            self.emit(d,g,'TOOL_COMPLETED',tool=name,message=summary(result),ms=round((time.monotonic()-t)*1000))
+            return result
+        except Exception:
+            self.emit(d,g,'TOOL_FAILED',tool=name,message='服务未返回可用结果',ms=round((time.monotonic()-t)*1000))
+            raise
+
+    def solve(self,owner,d,g,q):
+        prev=d['previous']
+        if STOP.fullmatch(q):
+            self.stop(owner)
+            return None
+        if DEVICE_DIRECTION.search(q):
+            if not self.compass:return '罗盘还没接入这个会话，不能给出朝向。'
+            c=self.tool(d,g,'QMC5883P',self.compass,
+                lambda x:'已读到磁场；' + ('已校准' if x.get('calibrated') else '未校准'))
+            if not c.get('calibrated'):return '罗盘已读到，但还没校准，不能指路。'
+            return '现在朝向约%d度。' % (c['heading'],)
+        if ETA.fullmatch(q) and prev.get('time_min') is not None:
+            return '去%s，约%d分钟。' % (prev['destination'],prev['time_min'])
+        if re.search(r'取消预约|修改预约|确认付款|改签|重排行程|重新安排|承诺|预约冲突',q):
+            return '这是临时路线会话，不会改预约。请在已登录的 CityNexus 行程里查看或确认。'
+        def model(inp):
+            return self.tool(d,g,'DeepSeek-Flash · 意图提取',lambda:self.model(inp),
+                lambda x:'已读取请求中的地点和方式')
+        try:intent=speech_intent(q,model,prev)
+        except Exception:
+            return '模型暂不可用。你可以说：从某地到某地。'
+        if intent.get('mode')=='unsupported':return '这个入口只支持步行和驾车。'
+        origin=intent.get('origin') or prev.get('origin')
+        dest=intent.get('destination') or prev.get('destination')
+        if not origin or not dest:
+            with self.mu:
+                if self.valid(d,g):d['previous']={**prev,'origin':origin,'destination':dest}
+            return '请再告诉我'+('从哪里出发。' if not origin else '目的地在哪里。')
+        mode=intent.get('mode') or prev.get('mode') or 'walk'
+        with self.mu:
+            chosen=d.pop("chosen",{})
+        out={}
+        for k,v in (('origin',origin),('destination',dest)):
+            if k in chosen:
+                out[k]=chosen[k]['key']
+                continue
+            hits=self.tool(d,g,'Photon · '+('起点' if k=='origin' else '目的地'),
+                lambda:self.lookup(v,owner),lambda h:f'返回 {len(h)} 个地点')
+            matched=[h for h in hits if exact_place(v,h)]
+            if not matched and ' ' not in v and len(v)>=4:
+                alternative=v[:2]+' '+v[2:]
+                extra=self.tool(d,g,'Photon · 地名复查',lambda:self.lookup(alternative,owner),
+                    lambda h:f'返回 {len(h)} 个地点')
+                hits=extra or hits
+                matched=[h for h in hits if exact_place(v,h)]
+            if len(matched)!=1:
+                options=matched or hits
+                if options:
+                    decision=secrets.token_hex(6)
+                    with self.mu:
+                        if not self.valid(d,g):return None
+                        d['pending']={'role':k,'options':options,'query':q,'chosen':chosen,'decision':decision}
+                    self.emit(d,g,'TASK_NEEDS_DECISION',message='需要确认地点：'+v,decision=decision,
+                        options=[(h['area']+' '+h['name']+' '+h.get('locality','')).strip() for h in options])
+                return '没有唯一匹配的地点，请加上城市、区或完整地名。'
+            chosen[k]=matched[0]
+            out[k]=matched[0]['key']
+        p=self.tool(d,g,'Valhalla · 路线计算',lambda:self.plan({**out,'mode':mode},owner),
+            lambda x:'找到 %d 分钟的路线' % x['time_min'])
+        with self.mu:
+            if not self.valid(d,g):return None
+            d['previous']={'origin':origin,'destination':p['destination'],'mode':mode,
+                'time_min':p['time_min']}
+        self.emit(d,g,'ROUTE',destination=p['destination'],minutes=p['time_min'],meters=p['meters'],
+            message='实时地图 · 临时路线，不改原行程')
+        return '去%s，%s约%d分钟。' % (p['destination'][:20],'步行' if mode=='walk' else '驾车',p['time_min'])
+
+    def run(self,owner,d,g,source,samples,query):
+        try:
+            if not self.valid(d,g):return
+            if query is None:
+                self.emit(d,g,'TRANSCRIBING',source=source,message='离线转写，显示最终字幕')
+                query=self.stt(samples)
+                if not query:
+                    self.emit(d,g,'ERROR',message='没有识别到清晰语音，请再说一次')
+                    if source==DEVICE:self.stop(owner)
+                    return
+                query=query[:100]
+            self.emit(d,g,'USER_TRANSCRIPT',source=source,message=query)
+            self.emit(d,g,'AGENT_WORKING',message='正在理解行程请求')
+            result=self.solve(owner,d,g,query)
+            if result:self.audio(d,g,result)
+            return bool(result) and not d["pending"]
+        except Exception:
+            self.emit(d,g,'ERROR',message='本轮没有得到可用结果，可换个说法或重试')
+        finally:self.finish(d,g)
