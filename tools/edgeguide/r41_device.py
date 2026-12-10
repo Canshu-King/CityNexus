@@ -12,6 +12,7 @@ class DeviceIO:
     def __init__(self,port):
         self.port=port
         self.lock=threading.RLock()
+        self.io_turn=threading.Lock()
         self.s=None
         self.on_wake=None
         self.pending_wake=False
@@ -98,7 +99,7 @@ class DeviceIO:
             return {**p,'heading':p.get('heading_deg')}
 
     def record(self,valid):
-        with self.lock:
+        with self.io_turn,self.lock:
             key=secrets.token_hex(6)
             try:
                 self.get('record_start','record_started',id=key,ms=4000)
@@ -125,8 +126,50 @@ class DeviceIO:
                 try:self.send(json.dumps({'v':1,'type':'record_release','id':key}))
                 except Exception:pass
 
-    def play(self,data,h,began,valid):
+    def keyword_ready(self):
         with self.lock:
+            return self.get('get_capabilities','capabilities').get('board_vad') is True
+
+    def record_keyword(self,valid):
+        with self.io_turn:
+            if not valid():return None
+            key=secrets.token_hex(6)
+            def rpc(kind,want,**kw):
+                with self.lock:return self.get(kind,want,id=key,**kw)
+            try:
+                rpc('record_start','record_started',ms=2600,vad=True)
+                deadline=time.monotonic()+16
+                while valid() and time.monotonic()<deadline:
+                    v=rpc('record_status','record_status')
+                    if v.get('state')=='ready':break
+                    if v.get('state')=='error':
+                        if v.get('code')=='WAKE_NO_SPEECH':return None
+                        raise RuntimeError(v.get('code','板载采样不可用'))
+                    time.sleep(.15)
+                else:return None
+                n=v.get('bytes')
+                if v.get('rate')!=8000 or v.get('format')!='pcm_s16le' or type(n) is not int or not 2400<=n<=41600 or n%2:
+                    raise RuntimeError('板载待机音频格式无效')
+                data=bytearray()
+                while valid() and len(data)<n:
+                    block=rpc('record_chunk','record_chunk',offset=len(data))
+                    b=base64.b64decode(block['data_b64'],validate=True)
+                    if block.get('offset')!=len(data) or block.get('bytes')!=len(b) or not 0<len(b)<=768 or len(data)+len(b)>n:
+                        raise RuntimeError('待机音频块无效')
+                    data.extend(b)
+                if len(data)!=n or not valid():return None
+                return [v/32768 for (v,) in struct.iter_unpack('<h',data) for _ in range(2)]
+            finally:
+                try:
+                    rpc('record_release','record_released')
+                    # release marks an in-flight I2S read cancelled; let it actually unwind before playback.
+                    for _ in range(6):
+                        if rpc('record_status','record_status').get('state')!='recording':break
+                        time.sleep(.045)
+                except Exception:pass
+
+    def play(self,data,h,began,valid):
+        with self.io_turn,self.lock:
             def expect(wanted,timeout=3):
                 until=time.monotonic()+timeout
                 while time.monotonic()<until:

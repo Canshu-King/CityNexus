@@ -3,7 +3,7 @@ import math
 import threading
 from unittest.mock import patch
 import unittest
-from dialogue import DEVICE, Dialogue, WORD_SOURCE, exact_place, speech_intent
+from dialogue import BOARD_WORD_SOURCE, DEVICE, Dialogue, WORD_SOURCE, exact_place, speech_intent
 from compass_cal import apply, fit
 
 class R41GuardTests(unittest.TestCase):
@@ -130,5 +130,22 @@ class R41GuardTests(unittest.TestCase):
         lease=d.keyword_mode('one',{'enabled':True})['lease']
         pcm=base64.b64encode(bytes(8000)).decode()
         self.assertFalse(d.keyword_chunk('one',{'lease':lease,'pcm':pcm})['matched'])
+
+
+    def test_board_keyword_uses_board_capture_and_rejects_phrase_inside_sentence(self):
+        raised=threading.Event()
+        inputs=iter(('小路在前面。','你好，小路。'))
+        d=Dialogue(lookup=None,plan=None,model=None,speak=None,stt=lambda a:next(inputs),
+            board_keyword=lambda valid:[.1] if valid() else None,board_keyword_ready=lambda:True)
+        got=[]
+        def start(owner,source):
+            got.append(source)
+            d.board_keyword_mode(owner,{'enabled':False})
+            raised.set()
+        d.start=start
+        self.assertEqual(d.board_keyword_mode('one',{'enabled':True}),{'enabled':True})
+        self.assertTrue(raised.wait(1))
+        self.assertEqual(got,[BOARD_WORD_SOURCE])
+        self.assertFalse(d.state('one',0)['board_keyword'])
 
 if __name__=='__main__':unittest.main()

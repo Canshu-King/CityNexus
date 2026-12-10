@@ -4,7 +4,7 @@
 <main><header><div class="k blue">C I T Y N E X U S &nbsp;/&nbsp; E D G E G U I D E</div><h1>语音票夹</h1><p>临时路线 / 不改原行程</p><a href="/edgeguide-wallet/">返回路线票夹</a></header>
 <section><div class="k blue">01 / 会话</div><h2 id="state" aria-live="polite">连接中</h2><p id="issue" role="alert"></p>
 <div class="grid"><button id="arm">绑定实体按键</button><button id="begin" class="primary">手动开始（备用）</button><button id="device-mic" disabled>用板载麦克风听一轮</button><button id="mic" disabled>用本机麦克风录音</button><button id="audio-mode" disabled>实体喇叭：关闭</button><button id="stop" disabled>结束对话</button></div>
-<div class="grid"><button id="keyword" disabled>开启语音唤醒</button><p id="keyword-state" role="status">未开启。开启后对电脑麦克风说「你好小路」。</p></div>
+<div class="grid"><button id="board-keyword" disabled>开启板载唤醒 · 小路</button><button id="keyword" disabled>开启电脑麦克风唤醒</button><p id="keyword-state" role="status">未开启。开启后对电脑麦克风说「你好小路」。</p></div>
 <label for="query">文字输入</label><input id="query" maxlength="100" placeholder="从某地到某地" autocomplete="off">
 <button id="send" disabled>发送</button><p class="muted">离线分轮转写，只显示最终字幕。未使用麦克风时不会录音。</p></section>
 <section><div class="k blue">02 / 字幕与路线</div><div id="subtitles" class="log" aria-live="polite"></div><p id="route"></p><div id="choices" class="grid"></div></section>
@@ -37,6 +37,9 @@ async function poll(){
   const d=await api('events?after='+seq);
   if(id && id!==d.id){E('tools').replaceChildren();E('subtitles').replaceChildren();E('route').textContent='';}
   id=d.id;seq=d.seq;active=d.active;busy=d.busy;
+  boardWake=Boolean(d.board_keyword);
+  E('board-keyword').disabled=!boardWake&&(active||busy);
+  E('board-keyword').textContent=boardWake?'关闭板载唤醒 · 小路':'开启板载唤醒 · 小路';
   let clearMic=false;
   for(const x of d.events){
    const kind=x.kind;
@@ -115,10 +118,11 @@ E('mic').onclick=async()=>{
  }catch(x){stream?.getTracks().forEach(t=>t.stop());ctx?.close().catch(()=>{});E('issue').textContent=x.message;}
 };
 
-let wake=null,wakeStarting=false,wakeRevision=0;
+let wake=null,wakeStarting=false,wakeRevision=0,boardWake=false;
+E('board-keyword').onclick=()=>{if(wake)stopKeyword();action('board-keyword',{enabled:!boardWake})};
 function syncKeyword(){
- E('keyword').disabled=wakeStarting||(!wake&&(active||busy));
- E('keyword').textContent=wake?'关闭语音唤醒':'开启语音唤醒';
+ E('keyword').disabled=wakeStarting||(!wake&&(active||busy||boardWake));
+ E('keyword').textContent=wake?'关闭电脑麦克风唤醒':'开启电脑麦克风唤醒';
  E('keyword-state').textContent=wake
    ? (active||busy||wake.matched?'语音唤醒暂停：板载麦克风和喇叭正在对话':'本机监听中，说「你好小路」')
    : '未开启。开启后对电脑麦克风说「你好小路」。';
@@ -202,6 +206,6 @@ E('read-heading').onclick=async()=>{
  }catch(e){E('heading').textContent=e.message;}
  finally{E('read-heading').disabled=false;}
 };
-window.addEventListener('pagehide',()=>{endMic(false);stopKeyword();});
+window.addEventListener('pagehide',()=>{if(boardWake)api('board-keyword',{enabled:false},{keepalive:true}).catch(()=>{});endMic(false);stopKeyword();});
 setInterval(poll,350);poll();
 </script></html>

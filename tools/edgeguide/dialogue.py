@@ -12,6 +12,7 @@ PROMPT = '我在。你现在在哪里，想去哪儿？'
 DEVICE = 'INMP441'
 WAKE_WORD = re.compile(r'^(?:你好[，,、]?)?小[路鹿陆璐][。！!？?．.]?$')
 WORD_SOURCE = '电脑唤醒词 · 小路'
+BOARD_WORD_SOURCE = '板载唤醒词 · 小路'
 FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
 EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?:步行|开车|驾车|走路)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
 STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
@@ -97,10 +98,12 @@ class OfflineASR:
             return stream.result.text.strip()
 
 class Dialogue:
-    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False):
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False, board_keyword=None, board_keyword_ready=None):
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
+        self.board_keyword,self.board_keyword_ready=board_keyword,board_keyword_ready
+        self.board_owner=None
         self.default_muted=default_muted
         self.mu=threading.RLock()
         self.compass_lock=threading.Lock()
@@ -132,7 +135,7 @@ class Dialogue:
         with self.mu:
             d=self.session(owner)
             return {'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
-                'armed':self.arm_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
+                'armed':self.arm_owner==owner,'board_keyword':self.board_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
 
     def arm(self,owner):
         if not self.arm_device:raise ValueError("当前未启用新版 PIC 唤醒；可用手动开始")
@@ -148,6 +151,52 @@ class Dialogue:
                 if self.arm_owner==owner:self.arm_owner=None
             raise ValueError("板端未确认开启唤醒；请检查新版固件和 PIC")
         self.emit(d,d['generation'],'READY',message='已开启唤醒轮询；等待真实 PIC 按键')
+
+    def board_keyword_mode(self,owner,body):
+        if type(body.get('enabled')) is not bool:raise ValueError('缺少开关状态')
+        if not body['enabled']:
+            with self.mu:
+                if self.board_owner==owner:self.board_owner=None
+            return {'enabled':False}
+        if not self.board_keyword or not self.board_keyword_ready or not self.board_keyword_ready():
+            raise ValueError('未检测到支持板载语音唤醒的固件')
+        with self.mu:
+            d=self.session(owner)
+            if d['active'] or d['busy']:raise ValueError('请先结束当前对话')
+            if self.board_owner==owner:return {'enabled':True}
+            if self.board_owner is not None:raise ValueError('另一个票夹已启用板载待机')
+            self.board_owner=owner
+            token=secrets.token_hex(8)
+            d['board_token']=token
+        threading.Thread(target=self.board_keyword_worker,args=(owner,d,token),daemon=True).start()
+        return {'enabled':True}
+
+    def board_keyword_worker(self,owner,d,token):
+        def lease():
+            return (self.board_owner==owner and d.get('board_token')==token
+                    and time.monotonic()-d['seen']<6)
+        def valid():
+            with self.mu:return lease() and not d['active'] and not d['busy']
+        try:
+            while True:
+                with self.mu:
+                    if not lease():break
+                    if d['active'] or d['busy']:waiting=True
+                    else:waiting=False
+                if waiting:
+                    time.sleep(.15);continue
+                samples=self.board_keyword(valid)
+                if samples and valid():
+                    word=self.stt(samples)
+                    if WAKE_WORD.fullmatch(re.sub(r'\s+','',word)):
+                        with self.mu:
+                            if valid():self.start(owner,source=BOARD_WORD_SOURCE)
+                time.sleep(.12)
+        except Exception:
+            with self.mu:self.emit(d,d['generation'],'BOARD_WAKE_ERROR',message='板载语音待机异常，已停麦。')
+        finally:
+            with self.mu:
+                if self.board_owner==owner and d.get('board_token')==token:self.board_owner=None
 
     def keyword_mode(self,owner,body):
         if not self.device_listen or not self.speak:
@@ -250,9 +299,9 @@ class Dialogue:
                 self.emit(d,g,'AUDIO_UNAVAILABLE',message='实体播报未确认，保留字幕')
 
     def greeting(self,owner,d,g,source):
-        try:self.audio(d,g,'小路在。你想去哪儿？' if source==WORD_SOURCE else PROMPT)
+        try:self.audio(d,g,'小路在。你想去哪儿？' if source in (WORD_SOURCE,BOARD_WORD_SOURCE) else PROMPT)
         finally:self.finish(d,g)
-        if self.device_listen and (source.startswith("PIC") or source==WORD_SOURCE):
+        if self.device_listen and (source.startswith("PIC") or source in (WORD_SOURCE,BOARD_WORD_SOURCE)):
             for _ in range(10):
                 if not self.valid(d,g) or not self.device_capture(owner,d,g):break
 

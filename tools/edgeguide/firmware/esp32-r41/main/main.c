@@ -310,7 +310,7 @@ static void command_json(const char *s){
             printf("{\"v\":1,\"type\":\"wake_enabled\",\"id\":\"%s\",\"ok\":%s,\"enabled\":%s}\n",
                    id,ok?"true":"false",business?"true":"false");
         } else if(!strcmp(kind,"get_capabilities")){
-            printf("{\"v\":1,\"type\":\"capabilities\",\"id\":\"%s\",\"firmware\":\"EdgeGuide-CityNexus-R4.1-Voice\",\"record\":true,\"compass\":true,\"wake_enabled\":%s}\n",id,business?"true":"false");
+            printf("{\"v\":1,\"type\":\"capabilities\",\"id\":\"%s\",\"firmware\":\"EdgeGuide-CityNexus-R4.1-Voice\",\"board_vad\":true,\"record\":true,\"compass\":true,\"wake_enabled\":%s}\n",id,business?"true":"false");
         } else if(!strcmp(kind,"get_status")||!strcmp(kind,"sync_journey")){
             if(business)eg_pic_host(msg,kind,id);
             else printf("{\"v\":1,\"type\":\"ack\",\"id\":\"%s\",\"ok\":false,\"code\":\"PIC_MODE_DISABLED\",\"pic_applied\":false}\n",id);

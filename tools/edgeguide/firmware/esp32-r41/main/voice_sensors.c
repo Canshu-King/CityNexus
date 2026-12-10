@@ -33,7 +33,8 @@ static struct {
     unsigned ms, bytes;
     int16_t *data;
     const char *code;
-    bool cancel;
+    bool cancel,vad;
+    unsigned rate;
     int64_t expires_at;
 } r;
 static SemaphoreHandle_t guard;
@@ -76,6 +77,10 @@ static void capture(void *arg) {
     const char *error=NULL;
     const unsigned wanted=r.ms*RATE/1000u;
     unsigned copied=0;
+    const bool vad=r.vad;
+    bool speech=!vad;
+    unsigned quiet=0,loud=0,floor=48;
+    const unsigned preroll=3200;
     int16_t min=INT16_MAX,max=INT16_MIN;
     i2s_chan_config_t ch=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
     ch.dma_desc_num=4;ch.dma_frame_num=160;
@@ -93,13 +98,31 @@ static void capture(void *arg) {
     /* Drop 100 ms for INMP441 clock/data settling. No content is saved yet. */
     int skip=1600;
     int32_t words[320];
-    int64_t deadline=esp_timer_get_time()+((int64_t)r.ms+1500)*1000;
+    int64_t deadline=esp_timer_get_time()+((int64_t)r.ms+(vad?11000:1500))*1000;
     while(copied<wanted && esp_timer_get_time()<deadline){
         if(rec_cancelled())break;
         size_t count=0;
         esp_err_t e=i2s_channel_read(mic,words,sizeof(words),&count,100);
         if(e!=ESP_OK&&e!=ESP_ERR_TIMEOUT){error="MIC_I2S_READ";break;}
-        for(size_t frame=0;frame<count/8u&&copied<wanted;frame++){
+        size_t frames=count/8u;
+        if(vad && !skip && frames){
+            unsigned sum=0;
+            for(size_t i=0;i<frames;i++)sum+=(unsigned)abs((int)(int16_t)(words[2*i]>>16));
+            unsigned level=sum/(unsigned)frames;
+            bool voiced=level>120 && level>floor*3;
+            if(!speech){
+                if(voiced){if(++loud>=2)speech=true;}
+                else {loud=0;floor=(floor*31+level+1)/32;}
+                if(!speech && copied+frames>preroll){
+                    unsigned drop=copied+(unsigned)frames-preroll;
+                    memmove(r.data,r.data+drop,(copied-drop)*sizeof(*r.data));copied-=drop;
+                }
+            }else{
+                quiet=voiced?0:quiet+1;
+                if(quiet>=36 && copied>=4800)break;
+            }
+        }
+        for(size_t frame=0;frame<frames&&copied<wanted;frame++){
             if(skip){--skip;continue;}
             /* Existing H4.1 lead uses INMP441 LEFT slot; signed MSB 16 bits. */
             int16_t sample=(int16_t)(words[frame*2u]>>16);
@@ -108,7 +131,12 @@ static void capture(void *arg) {
             if(sample>max)max=sample;
         }
     }
-    if(!error && copied!=wanted)error="MIC_CAPTURE_INCOMPLETE";
+    if(!error && !speech)error="WAKE_NO_SPEECH";
+    if(!error && !vad && copied!=wanted)error="MIC_CAPTURE_INCOMPLETE";
+    if(!error && vad){
+        for(unsigned i=0;i<copied/2;i++)r.data[i]=(int16_t)(((int)r.data[2*i]+r.data[2*i+1])/2);
+        copied/=2;
+    }
     if(!error && min==max)error="MIC_NO_SIGNAL";
 done:
     if(enabled)i2s_channel_disable(mic);
@@ -117,7 +145,7 @@ done:
     if(r.cancel) clear_record();
     else {
         if(error){memset(r.data,0,(size_t)wanted*sizeof(*r.data));free(r.data);r.data=NULL;}
-        r.bytes=error?0u:wanted*2u;r.code=error;
+        r.bytes=error?0u:copied*2u;r.code=error;r.rate=vad?RATE/2:RATE;
         r.state=error?ERROR:READY;r.expires_at=esp_timer_get_time()+RETAIN_US;
     }
     xSemaphoreGive(guard);
@@ -127,16 +155,17 @@ done:
 static void rec_start(const cJSON *msg,const char *id) {
     unsigned ms=uint_field(msg,"ms",0,RECORD_MAX_MS);
     const char *err=NULL;
-    if(ms<RECORD_MIN_MS)err="BAD_DURATION";
+    const bool vad=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg,"vad"));
+    if(ms<(vad?1000u:RECORD_MIN_MS))err="BAD_DURATION";
     else if(!guard)err="MIC_UNAVAILABLE";
     else {
         bool voice_busy=eg_voice_has_buffer();
         xSemaphoreTake(guard,portMAX_DELAY);
         if(r.state!=EMPTY&&!strcmp(r.id,id)){
-            if(r.cancel)err="REC_CANCELLING";else if(r.ms!=ms)err="REC_ID_CONFLICT";
+            if(r.cancel)err="REC_CANCELLING";else if(r.ms!=ms||r.vad!=vad)err="REC_ID_CONFLICT";
         } else if(r.state==RECORDING || voice_busy)err="MIC_BUSY";
         else {
-            clear_record();r.ms=ms;
+            clear_record();r.ms=ms;r.vad=vad;
             r.data=heap_caps_malloc((size_t)ms*RATE/1000u*sizeof(*r.data),MALLOC_CAP_8BIT);
             if(!r.data){clear_record();err="MIC_NO_MEMORY";}
             else {
@@ -153,15 +182,15 @@ static void rec_start(const cJSON *msg,const char *id) {
 }
 
 static void rec_status(const char *id) {
-    rec_state_t state=EMPTY;const char *code="REC_NOT_FOUND";unsigned bytes=0;
+    rec_state_t state=EMPTY;const char *code="REC_NOT_FOUND";unsigned bytes=0,rate=RATE;
     if(guard){
         xSemaphoreTake(guard,portMAX_DELAY);
-        if(r.state!=EMPTY&&!strcmp(id,r.id)){state=r.state;code=r.code;bytes=r.bytes;}
+        if(r.state!=EMPTY&&!strcmp(id,r.id)){state=r.state;code=r.code;bytes=r.bytes;rate=r.rate;}
         xSemaphoreGive(guard);
     }
     const char *name=state==RECORDING?"recording":state==READY?"ready":"error";
-    if(code)printf("{\"v\":1,\"type\":\"record_status\",\"id\":\"%s\",\"state\":\"%s\",\"bytes\":%u,\"rate\":16000,\"format\":\"pcm_s16le\",\"code\":\"%s\"}\n",id,name,bytes,code);
-    else printf("{\"v\":1,\"type\":\"record_status\",\"id\":\"%s\",\"state\":\"%s\",\"bytes\":%u,\"rate\":16000,\"format\":\"pcm_s16le\"}\n",id,name,bytes);
+    if(code)printf("{\"v\":1,\"type\":\"record_status\",\"id\":\"%s\",\"state\":\"%s\",\"bytes\":%u,\"rate\":%u,\"format\":\"pcm_s16le\",\"code\":\"%s\"}\n",id,name,bytes,rate,code);
+    else printf("{\"v\":1,\"type\":\"record_status\",\"id\":\"%s\",\"state\":\"%s\",\"bytes\":%u,\"rate\":%u,\"format\":\"pcm_s16le\"}\n",id,name,bytes,rate);
 }
 static void rec_chunk(const cJSON *msg,const char *id) {
     unsigned offset=uint_field(msg,"offset",UINT_MAX,RECORD_MAX_MS*RATE/500u);
