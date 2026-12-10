@@ -109,6 +109,57 @@ def nearby(query,owner):
             prune(places)
             if places.get(loc['key']) is not lease:raise ValueError('定位已撤销、更新或过期，请重新查询')
         return {'places':remember(found,owner),'source':loc['source']}
+def agent_outing(query,owner,return_by,mode,stay_min,valid):
+    """One fresh origin, two real legs for each candidate; never estimate return
+    by doubling the outbound leg. Only public POI descriptions leave the tool."""
+    from xiaolu_agent import CHINA, parse_return
+    if not amap:raise ValueError('往返游玩测算需高德地图')
+    if mode not in ('walk','drive') or type(stay_min) is not int or not 0<=stay_min<=240:
+        raise ValueError('请指定步行或驾车，以及0至240分钟的停留时间')
+    if not isinstance(query,str) or not 2<=len(query.strip())<=100:raise ValueError('请指定想找的地点')
+    deadline=parse_return(return_by,datetime.now(CHINA))
+    loc=live_position(owner)
+    with lock:
+        prune(places)
+        lease=places.get(loc['key'])
+    if not lease or lease[1]!=owner:raise ValueError('定位已过期，请重试')
+    anchor=dict(lease[2])
+    def check():
+        if not valid():raise RuntimeError('cancelled')
+        if loc['source']!='板载 GPS':
+            with lock:
+                prune(places)
+                if places.get(loc['key']) is not lease:raise ValueError('手机定位已撤销或过期')
+    check()
+    rows=amap.nearby(anchor,query)
+    check()
+    candidates=[];failed=0;buffer=10
+    for poi in rows[:2]:
+        check()
+        try:
+            out=amap.route(anchor,poi,mode)
+            check()
+            back=amap.route(poi,anchor,mode)
+            check()
+        except MapUnavailable:
+            failed+=1;continue
+        except ValueError:
+            check();failed+=1;continue
+        now=datetime.now(CHINA)
+        latest=deadline-timedelta(minutes=back['time_min']+buffer)
+        free=int((deadline-now).total_seconds()//60)-out['time_min']-back['time_min']-buffer
+        candidates.append({'name':poi['name'],'address':poi.get('address',''),'out_min':out['time_min'],
+                           'back_min':back['time_min'],'stay_min':stay_min,'free_min':max(0,free),
+                           'feasible':free>=stay_min,'latest_leave':latest.isoformat(timespec='minutes'),
+                           'provider':'高德地图'})
+    check()
+    candidates.sort(key=lambda r:(not r['feasible'],r['out_min']+r['back_min']))
+    good=sum(r['feasible'] for r in candidates)
+    summary=f'已实算{len(candidates)}个地点，{good}个符合停留和返程时间'
+    return {'summary':summary,'source':loc['source'],'mode':mode,'return_by':deadline.isoformat(timespec='minutes'),
+            'buffer_min':buffer,'stay_min':stay_min,'candidates':candidates,'failed_candidates':failed,
+            'estimate':'按当前路线耗时估算，非未来交通保证'}
+
 def route(body,owner):
     k1,k2=body.get('origin'),body.get('destination')
     with lock:
@@ -253,6 +304,12 @@ def setup_dialogue():
         map_city=amap.city if amap else None,
         nearby=nearby if amap else None,live_position=live_position,
         default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
+    if os.environ.get('EDGEGUIDE_AGENT_RUNTIME','1')!='0':
+        from xiaolu_agent import Agent
+        from xiaolu_memory import Memory
+        d.agent=Agent()
+        d.agent_memory=Memory()
+        d.agent_outing=agent_outing if amap else None
     if device:
         board_gnss=device.gnss
         board_gnss_state=device.gnss_state
@@ -288,12 +345,12 @@ if dialogue:
 
 class H(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
-    def answer(self,code,data=None,cookie=None,html=None):
+    def answer(self,code,data=None,cookie=None,html=None,cookie_age=3600):
         raw=(page if html is None else html) if data is None else json.dumps(data,ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header('Content-Type','text/html; charset=utf-8' if data is None else 'application/json; charset=utf-8')
         self.send_header('Cache-Control','no-store');self.send_header('Referrer-Policy','no-referrer')
-        if cookie:self.send_header('Set-Cookie','edgeguide_sid='+cookie+'; Path=/edgeguide-wallet/; HttpOnly; SameSite=Strict; Max-Age=3600')
+        if cookie:self.send_header('Set-Cookie','edgeguide_sid='+cookie+'; Path=/edgeguide-wallet/; HttpOnly; SameSite=Strict; Max-Age='+str(cookie_age))
         self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
     def owner(self):
         c=SimpleCookie();c.load(self.headers.get('Cookie',''))
@@ -319,6 +376,8 @@ class H(BaseHTTPRequestHandler):
             d['events'].clear()
             d['id']=secrets.token_hex(8)
             d.pop('private_lease',None)
+            d.pop('agent_state',None)
+            d.pop('agent_selected',None)
             d['previous']={}
             if dialogue.board_owner==owner:dialogue.board_owner=None
             if dialogue.arm_owner==owner:dialogue.arm_owner=None
@@ -366,7 +425,7 @@ class H(BaseHTTPRequestHandler):
         if dialogue and self.path in (root+'dialog',root+'screen'):
             if not self.voice_host_allowed():return self.answer(403,{'error':'仅本机可访问'})
             owner=self.owner()
-            return self.answer(200,cookie=owner or secrets.token_urlsafe(24),html=screen_html if self.path==root+'screen' else dialog_html)
+            return self.answer(200,cookie=None if owner else secrets.token_urlsafe(24),html=screen_html if self.path==root+'screen' else dialog_html)
         if dialogue and self.path.startswith(root+'dialog-events?after='):
             try:
                 owner=self.owner()
@@ -376,7 +435,7 @@ class H(BaseHTTPRequestHandler):
                 return self.answer(200,{**dialogue.state(owner,after),'gnss':board_gnss_state() if board_gnss_state else 'offline'})
             except ValueError:return self.answer(422,{'error':'会话参数无效'})
 
-        if self.path==root:self.answer(200,cookie=self.owner() or secrets.token_urlsafe(24))
+        if self.path==root:self.answer(200,cookie=None if self.owner() else secrets.token_urlsafe(24))
         else:self.send_error(404)
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
@@ -413,7 +472,10 @@ class H(BaseHTTPRequestHandler):
                     if self.headers.get('X-EdgeGuide')!='1':return self.answer(403,{'error':'请使用本机替代屏'})
                     if f=='dialog-chat':dialogue.chat_submit(owner,b)
                     elif f=='dialog-chat-clear':dialogue.chat_clear(owner)
-                    else:dialogue.chat_preference(owner,b)
+                    else:
+                        dialogue.chat_preference(owner,b)
+                        if 'memory' in b:
+                            return self.answer(200,{'ok':True},cookie=owner,cookie_age=2592000 if b['memory'] else 3600)
                 elif f=='dialog-submit':dialogue.submit(owner,b)
                 elif f=='dialog-calibrate':dialogue.run_calibration(owner)
                 elif f=='dialog-audio-mode':dialogue.audio_mode(owner,b)
