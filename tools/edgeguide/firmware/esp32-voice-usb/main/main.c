@@ -306,7 +306,7 @@ static esp_err_t speech_play(void) {
             pcm[4*j]=pcm[4*j+1]=pcm[4*j+2]=pcm[4*j+3]=v;
         }
         size_t n=0;
-        e=i2s_channel_write(speech_out,pcm,sizeof(pcm),200,&n);
+        e=i2s_channel_write(speech_out,pcm,sizeof(pcm),&n,200);
         if(e!=ESP_OK||n!=sizeof(pcm)){if(e==ESP_OK)e=ESP_FAIL;break;}
     }
     vTaskDelay(pdMS_TO_TICKS(50));
