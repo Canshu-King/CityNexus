@@ -140,7 +140,8 @@ def setup_dialogue():
         compass=device.compass if device else None,
         device_listen=device.record if device else None,
         arm_device=device.arm if device and os.environ.get("EDGEGUIDE_R41_NEW_PIC")=="1" else None,
-        default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
+        default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1",
+        device_metrics=(lambda:device.last_record_metrics) if device else None)
     if device:device.start(d.wake_from_device)
     return d
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
