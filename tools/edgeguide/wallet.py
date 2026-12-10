@@ -109,6 +109,19 @@ def nearby(query,owner):
             prune(places)
             if places.get(loc['key']) is not lease:raise ValueError('定位已撤销、更新或过期，请重新查询')
         return {'places':remember(found,owner),'source':loc['source']}
+def agent_location(owner):
+    loc=live_position(owner)
+    if not amap:return loc
+    with lock:
+        prune(places);lease=places.get(loc['key'])
+    if not lease or lease[1]!=owner:raise ValueError('定位已过期')
+    try:region=amap.locate(lease[2])
+    except MapUnavailable as ex:return {**loc,'region_error':ex.code}
+    with lock:
+        if loc['source']!='板载 GPS' and (places.get(loc['key']) is not lease or lease[0]<=time.monotonic()):
+            raise ValueError('定位已撤销或过期')
+    return {**loc,'city':region.get('city'),'district':region.get('district')}
+
 def agent_outing(query,owner,return_by,mode,stay_min,valid):
     """One fresh origin, two real legs for each candidate; never estimate return
     by doubling the outbound leg. Only public POI descriptions leave the tool."""
@@ -310,6 +323,7 @@ def setup_dialogue():
         d.agent=Agent()
         d.agent_memory=Memory()
         d.agent_outing=agent_outing if amap else None
+        d.agent_location=agent_location
     if device:
         board_gnss=device.gnss
         board_gnss_state=device.gnss_state
