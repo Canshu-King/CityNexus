@@ -42,6 +42,8 @@ async function poll(){
    const kind=x.kind;
    if(kind.startsWith('TOOL_'))add(E('tools'),x.tool+' / '+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
    else if(kind==='USER_TRANSCRIPT'||kind==='ASSISTANT_TEXT')add(E('subtitles'),(kind==='USER_TRANSCRIPT'?'你 / '+x.source:'EdgeGuide')+'：'+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
+   else if(kind==='AUDIO_TIMING')add(E('tools'),'USB '+x.usb_baud+' baud · 录音准备 '+x.record_ready_ms+'ms · 回传 '+x.download_ms+'ms · '+x.bytes+' B / '+x.chunks+' 块');
+   else if(kind==='JOURNEY_CONTEXT'){add(E('tools'),'真实行程快照 · '+x.evidence.snapshot_at);E('route').textContent=x.message;}
    else if(kind==='ROUTE')E('route').textContent=x.destination+' · '+x.minutes+' 分钟'+(x.meters?' · '+x.meters+' 米':'');
    else if(kind==='PLACE_CHOSEN'||kind==='PLACE_CHOICES_CLEARED'){E('choices').replaceChildren();add(E('tools'),x.message);}
    else if(kind==='TASK_NEEDS_DECISION'){
