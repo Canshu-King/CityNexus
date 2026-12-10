@@ -3,14 +3,14 @@
 <style>*,*::before,*::after{box-sizing:border-box}body{margin:0;background:#F4F1E9;color:#141414;font:16px/1.55 "Microsoft YaHei",sans-serif}main{max-width:760px;margin:auto;padding:24px}header{border-bottom:4px solid #141414;padding-bottom:12px}h1{font-size:clamp(44px,10vw,82px);line-height:1;margin:12px 0;letter-spacing:-.06em}h2{margin:0 0 10px}a,.blue{color:#1F4FD8}section{border-bottom:2px dashed #C9C4B6;padding:16px;background:#FFFDF7;margin-top:14px}button,input{font:inherit;min-height:44px;padding:8px 10px;border:2px solid #141414;color:inherit;background:#FFFDF7}button{cursor:pointer;font-weight:700}button:disabled{opacity:.45;cursor:default}.primary{background:#E4472B}.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.k{font:700 13px ui-monospace,monospace;letter-spacing:.08em}.muted{color:#4E4C47;font-size:14px}.line{overflow-wrap:anywhere;border-top:1px solid #C9C4B6;padding:8px 0}.log{max-height:35vh;overflow:auto}input{width:100%}p{margin:.45em 0}@media(max-width:480px){main{padding:15px}.grid{gap:6px}button{padding:7px;font-size:14px}}button:active:not(:disabled){transform:scale(.98)}@media(prefers-reduced-motion:reduce){button:active{transform:none}}</style>
 <main><header><div class="k blue">C I T Y N E X U S &nbsp;/&nbsp; E D G E G U I D E</div><h1>语音票夹</h1><p>临时路线 / 不改原行程</p><a href="/edgeguide-wallet/">返回路线票夹</a></header>
 <section><div class="k blue">01 / 会话</div><h2 id="state" aria-live="polite">连接中</h2><p id="issue" role="alert"></p>
-<div class="grid"><button id="arm">绑定实体按键</button><button id="begin" class="primary">手动开始（备用）</button><button id="device-mic" disabled>用板载麦克风听一轮</button><button id="mic" disabled>用本机麦克风录音</button><button id="stop" disabled>结束对话</button></div>
+<div class="grid"><button id="arm">绑定实体按键</button><button id="begin" class="primary">手动开始（备用）</button><button id="device-mic" disabled>用板载麦克风听一轮</button><button id="mic" disabled>用本机麦克风录音</button><button id="audio-mode" disabled>实体喇叭：关闭</button><button id="stop" disabled>结束对话</button></div>
 <label for="query">文字输入</label><input id="query" maxlength="100" placeholder="从某地到某地" autocomplete="off">
 <button id="send" disabled>发送</button><p class="muted">离线分轮转写，只显示最终字幕。未使用麦克风时不会录音。</p></section>
 <section><div class="k blue">02 / 字幕与路线</div><div id="subtitles" class="log" aria-live="polite"></div><p id="route"></p><div id="choices" class="grid"></div></section>
-<section><div class="k blue">03 / 工具实况</div><p class="muted">只显示实际调用、耗时及失败。不展示模型的私有思考。</p><div id="tools" class="log"></div></section><section><div class="k blue">04 / 朝向</div><h2>电子罗盘</h2><p id="heading" role="status">未读取。未校准时不显示导航箭头。</p><button id="read-heading">读取当前朝向</button></section></main>
+<section><div class="k blue">03 / 工具实况</div><p class="muted">只显示实际调用、耗时及失败。不展示模型的私有思考。</p><div id="tools" class="log"></div></section><section><div class="k blue">04 / 朝向</div><h2>电子罗盘</h2><p id="heading" role="status">未读取。未校准时不显示导航箭头。</p><button id="read-heading">读取当前朝向</button><button id="calibrate">水平旋转校准</button></section></main>
 <script>
 const E=id=>document.getElementById(id), root=location.pathname.replace(/dialog$/,'dialog-');
-let seq=0,id='',active=false,busy=true,rec=null,polling=false;
+let muted=true;let seq=0,id='',active=false,busy=true,rec=null,polling=false;
 async function api(name,data){
  const o={cache:'no-store'};
  if(data!==undefined) Object.assign(o,{method:'POST',headers:{'Content-Type':'application/json','X-EdgeGuide':'1'},body:JSON.stringify(data)});
@@ -23,6 +23,7 @@ function add(target,text){
  target.prepend(el);while(target.children.length>24)target.lastElementChild.remove();
 }
 function syncButtons(){
+ E('calibrate').disabled=active||busy;
  E('begin').disabled=active||busy;E('stop').disabled=!active;
  E('mic').disabled=(!active||busy)&&!rec;
  E('device-mic').disabled=!active||busy||Boolean(rec);
@@ -38,7 +39,7 @@ async function poll(){
   for(const x of d.events){
    const kind=x.kind;
    if(kind.startsWith('TOOL_'))add(E('tools'),x.tool+' / '+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
-   else if(kind==='USER_TRANSCRIPT'||kind==='ASSISTANT_TEXT')add(E('subtitles'),(kind==='USER_TRANSCRIPT'?'你 / '+x.source:'EdgeGuide')+'：'+x.message);
+   else if(kind==='USER_TRANSCRIPT'||kind==='ASSISTANT_TEXT')add(E('subtitles'),(kind==='USER_TRANSCRIPT'?'你 / '+x.source:'EdgeGuide')+'：'+x.message+(x.ms==null?'':' · '+x.ms+'ms'));
    else if(kind==='ROUTE')E('route').textContent=x.destination+' · '+x.minutes+' 分钟'+(x.meters?' · '+x.meters+' 米':'');
    else if(kind==='TASK_NEEDS_DECISION'){
     add(E('tools'),x.message);
@@ -47,9 +48,13 @@ async function poll(){
      b.onclick=async()=>{E('choices').replaceChildren();await action('select',{decision:x.decision,index:i})};return b;
     }));
    }
+   else if(kind.startsWith('CALIBRAT')){E('heading').textContent=x.message;}
+   else if(kind==='ERROR'){add(E('tools'),x.message);E('issue').textContent=x.message;}
    else {E('state').textContent=(kind==='WAKE'?x.source+' / ':'')+x.message;if(kind==='IDLE')clearMic=true;}
   }
   if(!d.events.length && seq===0)E('state').textContent='等待开始';
+  muted=d.muted;E('audio-mode').disabled=!d.audio_available||busy;
+  E('audio-mode').textContent=muted?'实体喇叭：关闭（点此开启）':'实体喇叭：开启（点此静音）';
   E('arm').textContent=d.armed?'已绑定，等待 PIC':'绑定实体按键';
   if(clearMic||!active)endMic(false);
   syncButtons();
@@ -64,6 +69,7 @@ async function action(name,body={}){
 E('begin').onclick=()=>action('start');
 E('device-mic').onclick=()=>action('record');
 E('arm').onclick=()=>action('arm');
+E('audio-mode').onclick=()=>action('audio-mode',{muted:!muted});
 E('stop').onclick=()=>{E('choices').replaceChildren();endMic(false);action('stop')};
 E('send').onclick=async()=>{const text=E('query').value.trim();if(text){E('query').value='';E('choices').replaceChildren();await action('submit',{text})}};
 E('query').onkeydown=e=>{if(e.key==='Enter'&&!E('send').disabled)E('send').click();};
@@ -87,18 +93,24 @@ E('mic').onclick=async()=>{
  if(!navigator.mediaDevices?.getUserMedia){E('issue').textContent='此页面没有麦克风权限，请使用文字或实体麦克风。';return;}
  let stream,ctx;
  try{
-  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true}});
+  stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
   if(!active||busy){stream.getTracks().forEach(t=>t.stop());return;}
   ctx=new AudioContext({sampleRate:16000});
   if(ctx.sampleRate!==16000)throw Error('浏览器无法提供 16 kHz 录音');
   await ctx.resume();
-  const input=ctx.createMediaStreamSource(stream), node=ctx.createScriptProcessor(2048,1,1);
-  rec={stream,ctx,input,node,chunks:[],total:0,timer:setTimeout(()=>endMic(true),9500)};
-  node.onaudioprocess=x=>{if(rec){const c=new Float32Array(x.inputBuffer.getChannelData(0));rec.chunks.push(c);rec.total+=c.length;}};
-  input.connect(node);node.connect(ctx.destination);
+  const input=ctx.createMediaStreamSource(stream);
+  if(!ctx.audioWorklet)throw Error('浏览器没有本地录音处理能力，请使用板载麦克风');
+  const code="class P extends AudioWorkletProcessor{constructor(){super();this.buf=new Float32Array(2048);this.n=0}process(input){const c=input[0]?.[0];if(c){for(let i=0;i<c.length;i++){this.buf[this.n++]=c[i];if(this.n===2048){this.port.postMessage(this.buf);this.n=0}}}return true}}registerProcessor('ticket-pcm',P)";
+  const blob=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));
+  try{await ctx.audioWorklet.addModule(blob);}finally{URL.revokeObjectURL(blob);}
+  const node=new AudioWorkletNode(ctx,'ticket-pcm'), quiet=ctx.createGain();quiet.gain.value=0;
+  rec={stream,ctx,input,node,quiet,chunks:[],total:0,timer:setTimeout(()=>endMic(true),9500)};
+  node.port.onmessage=x=>{if(rec){rec.chunks.push(x.data);rec.total+=x.data.length;}};
+  input.connect(node);node.connect(quiet);quiet.connect(ctx.destination);
   E('mic').textContent='结束录音并转写';syncButtons();
  }catch(x){stream?.getTracks().forEach(t=>t.stop());ctx?.close().catch(()=>{});E('issue').textContent=x.message;}
 };
+E('calibrate').onclick=()=>action('calibrate');
 E('read-heading').onclick=async()=>{
  E('read-heading').disabled=true;
  try{

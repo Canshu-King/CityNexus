@@ -10,7 +10,7 @@ from pathlib import Path
 PROMPT = '我在。你现在在哪里，想去哪儿？'
 DEVICE = 'INMP441'
 FOLLOW = re.compile(r'(?:换成|改去|那就去|那去|去|到)(.{2,55})$')
-EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:走到|步行到|到|去|前往)(.{2,55})$')
+EXPLICIT = re.compile(r'(?:从|我在|我现在在)(.{2,55}?)[，, ]*(?:现在|想|准备|打算)?[ ]*(?:步行|开车|驾车|走路)?[ ]*(?:走到|到|去|前往)(.{2,55})$')
 STOP = re.compile(r'^(?:停止|退出|取消|结束对话|别说了)[。！!]?$')
 ETA = re.compile(r'^(?:还要|需要|得走|步行|还有)?(?:多久|多少分钟|多长时间)[？?。]?$')
 DEVICE_DIRECTION = re.compile(r'朝向|面向|方位|指南针|罗盘|向左还是向右')
@@ -92,11 +92,13 @@ class OfflineASR:
             return stream.result.text.strip()
 
 class Dialogue:
-    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None):
+    def __init__(self, *, lookup, plan, model, speak, stt, compass=None, device_listen=None, arm_device=None, default_muted=False):
         self.lookup,self.plan,self.model,self.speak,self.stt=lookup,plan,model,speak,stt
         self.compass,self.device_listen=compass,device_listen
         self.arm_device=arm_device
+        self.default_muted=default_muted
         self.mu=threading.RLock()
+        self.compass_lock=threading.Lock()
         self.sessions={}
         self.arm_owner=None
 
@@ -107,7 +109,7 @@ class Dialogue:
         if owner not in self.sessions:
             if len(self.sessions)>=MAX_SESSIONS:raise ValueError('语音会话已满')
             self.sessions[owner]=dict(id=secrets.token_hex(8),active=False,busy=False,
-                generation=0,seq=0,turn=0,events=[],seen=now,previous={},pending=None)
+                generation=0,seq=0,turn=0,events=[],seen=now,previous={},pending=None,muted=self.default_muted)
         d=self.sessions[owner]
         d['seen']=now
         return d
@@ -124,7 +126,7 @@ class Dialogue:
         with self.mu:
             d=self.session(owner)
             return {'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
-                'armed':self.arm_owner==owner,'events':[x for x in d['events'] if x['seq']>after]}
+                'armed':self.arm_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
 
     def arm(self,owner):
         if not self.arm_device:raise ValueError("当前未启用新版 PIC 唤醒；可用手动开始")
@@ -184,10 +186,17 @@ class Dialogue:
             d['busy']=False
             if self.valid(d,g):self.emit(d,g,'LISTENING',message='可继续下一轮')
 
+    def audio_mode(self,owner,body):
+        if not self.speak:raise ValueError("未配置喇叭播放")
+        with self.mu:
+            d=self.session(owner)
+            if d["busy"]:raise ValueError("请在本轮结束后调整播报")
+            d["muted"]=body.get("muted") is not False
+
     def audio(self,d,g,text):
         if not self.valid(d,g):return
         self.emit(d,g,'ASSISTANT_TEXT',message=text)
-        if self.speak:
+        if self.speak and not d["muted"]:
             try:
                 def started():
                     if not self.valid(d,g):return False
@@ -289,6 +298,49 @@ class Dialogue:
             self.emit(d,g,'TOOL_FAILED',tool=name,message='服务未返回可用结果',ms=round((time.monotonic()-t)*1000))
             raise
 
+    def compass_status(self,owner):
+        if not self.compass:raise ValueError('未连接 R4.1 罗盘固件')
+        from compass_cal import apply
+        with self.mu:c=self.session(owner).get('cal')
+        return apply(self.compass(),c)
+
+    def run_calibration(self,owner):
+        if not self.compass:raise ValueError('未连接 R4.1 罗盘固件')
+        if not self.compass_lock.acquire(blocking=False):raise ValueError('另一个校准已在进行')
+        try:
+            with self.mu:
+                d=self.session(owner)
+                if d['busy'] or d['active']:raise ValueError('请先结束对话，再校准罗盘')
+                d['busy']=True
+                g=d['generation']
+        except Exception:
+            self.compass_lock.release()
+            raise
+        def run():
+            try:
+                from compass_cal import fit
+                self.emit(d,g,'CALIBRATING',message='校准中：请把罗盘保持水平，在 16 秒内慢慢转一整圈。')
+                readings=[]
+                deadline=time.monotonic()+16
+                while time.monotonic()<deadline:
+                    c=self.compass()
+                    if c.get('chip')!='QMC5883P':raise ValueError('未识别到 QMC5883P')
+                    readings.append(tuple(c[k] for k in ('x','y','z')))
+                    time.sleep(.19)
+                cal=fit(readings)
+                with self.mu:
+                    if g==d['generation']:d['cal']=cal
+                self.emit(d,g,'CALIBRATED',message='水平校准通过。只显示磁北，不用于自动转向。')
+            except ValueError as e:
+                self.emit(d,g,'CALIBRATION_ERROR',message=str(e))
+            except Exception:
+                self.emit(d,g,'CALIBRATION_ERROR',message='读不到罗盘，未应用校准。')
+            finally:
+                self.finish(d,g)
+                self.compass_lock.release()
+        threading.Thread(target=run,daemon=True).start()
+
+
     def solve(self,owner,d,g,q):
         prev=d['previous']
         if STOP.fullmatch(q):
@@ -296,7 +348,7 @@ class Dialogue:
             return None
         if DEVICE_DIRECTION.search(q):
             if not self.compass:return '罗盘还没接入这个会话，不能给出朝向。'
-            c=self.tool(d,g,'QMC5883P',self.compass,
+            c=self.tool(d,g,'QMC5883P',lambda:self.compass_status(owner),
                 lambda x:'已读到磁场；' + ('已校准' if x.get('calibrated') else '未校准'))
             if not c.get('calibrated'):return '罗盘已读到，但还没校准，不能指路。'
             return '现在朝向约%d度。' % (c['heading'],)
@@ -359,15 +411,18 @@ class Dialogue:
     def run(self,owner,d,g,source,samples,query):
         try:
             if not self.valid(d,g):return
+            asr_ms=None
             if query is None:
                 self.emit(d,g,'TRANSCRIBING',source=source,message='离线转写，显示最终字幕')
+                start=time.monotonic()
                 query=self.stt(samples)
+                asr_ms=round((time.monotonic()-start)*1000)
                 if not query:
                     self.emit(d,g,'ERROR',message='没有识别到清晰语音，请再说一次')
                     if source==DEVICE:self.stop(owner)
                     return
                 query=query[:100]
-            self.emit(d,g,'USER_TRANSCRIPT',source=source,message=query)
+            self.emit(d,g,'USER_TRANSCRIPT',source=source,message=query,ms=asr_ms)
             self.emit(d,g,'AGENT_WORKING',message='正在理解行程请求')
             result=self.solve(owner,d,g,query)
             if result:self.audio(d,g,result)

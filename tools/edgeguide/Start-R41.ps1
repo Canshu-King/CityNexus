@@ -30,8 +30,12 @@ $env:EDGEGUIDE_R41_QUIET=if($Quiet){'1'}else{'0'}
 $env:EDGEGUIDE_R41_NEW_PIC=if($NewPic){'1'}else{'0'}
 $env:EDGEGUIDE_R41_DEVICE=if($DeviceFirmware -and !$NoBoard){'1'}else{'0'}
 $env:EDGEGUIDE_DEPS=Join-Path $state 'deps'
-if(!$SpeechModel){$SpeechModel=Join-Path $state 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'}
-$env:EDGEGUIDE_STT_MODEL=if(Test-Path (Join-Path $SpeechModel 'model.int8.onnx')){$SpeechModel}else{''}
+if(!$SpeechModel){
+ $SpeechModel=Join-Path $state 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'
+ if(!(Test-Path (Join-Path $SpeechModel 'model.int8.onnx'))){$SpeechModel=Join-Path $state 'vosk-model-small-cn-0.22'}
+}
+$env:EDGEGUIDE_STT_MODEL=if((Test-Path (Join-Path $SpeechModel 'model.int8.onnx')) -or (Test-Path (Join-Path $SpeechModel 'am\final.mdl'))){$SpeechModel}else{''}
+$env:EDGEGUIDE_VOSK_DEPS=Join-Path $state 'vosk-deps'
 if($IdfPython -and !$NoBoard){
  $serialPath=& $IdfPython -c "from pathlib import Path; import serial; print(Path(serial.__file__).resolve().parent.parent.as_posix())"
  if($LASTEXITCODE -or !(Test-Path -LiteralPath $serialPath)){throw 'IDF serial package not found.'}

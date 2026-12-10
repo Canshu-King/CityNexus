@@ -134,12 +134,13 @@ def setup_dialogue():
             clip=synthesize(text)
             if not valid():return
             playback(clip,a.voice_port,began=began,valid=valid,device=device)
-        if os.environ.get('EDGEGUIDE_R41_QUIET')!='1':speak=board_speak
+        speak=board_speak
     d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
         speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL')),
         compass=device.compass if device else None,
         device_listen=device.record if device else None,
-        arm_device=device.arm if device and os.environ.get("EDGEGUIDE_R41_NEW_PIC")=="1" else None)
+        arm_device=device.arm if device and os.environ.get("EDGEGUIDE_R41_NEW_PIC")=="1" else None,
+        default_muted=os.environ.get("EDGEGUIDE_R41_QUIET")=="1")
     if device:device.start(d.wake_from_device)
     return d
 dialogue=setup_dialogue() if os.environ.get('EDGEGUIDE_R41')=='1' else None
@@ -174,7 +175,7 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         f=self.path.removeprefix(root) if self.path.startswith(root) else ''
 
-        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select'):
+        if dialogue and f in ('dialog-start','dialog-arm','dialog-stop','dialog-submit','dialog-compass','dialog-record','dialog-select','dialog-audio-mode','dialog-calibrate'):
             try:
                 owner=self.owner()
                 if not owner or self.headers.get('Host')!=f'127.0.0.1:{a.port}' or self.headers.get('Origin')!=f'http://127.0.0.1:{a.port}':
@@ -186,9 +187,11 @@ class H(BaseHTTPRequestHandler):
                 if not isinstance(b,dict):raise ValueError('请求格式无效')
                 if f=='dialog-compass':
                     if not dialogue.compass:return self.answer(409,{'error':'未连接 R4.1 罗盘固件'})
-                    c=dialogue.compass()
+                    c=dialogue.compass_status(owner)
                     return self.answer(200,{k:c.get(k) for k in ('chip','heading','x','y','z','calibrated')})
                 if f=='dialog-submit':dialogue.submit(owner,b)
+                elif f=='dialog-calibrate':dialogue.run_calibration(owner)
+                elif f=='dialog-audio-mode':dialogue.audio_mode(owner,b)
                 elif f=='dialog-select':dialogue.select(owner,b)
                 elif f=='dialog-record':dialogue.record_one(owner)
                 elif f=='dialog-start':dialogue.start(owner)
