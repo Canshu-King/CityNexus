@@ -1,6 +1,7 @@
 """Exclusive COM owner for R4.1; actual PIC wake events and mic/compass RPC."""
 import base64
 import json
+import queue
 import math
 import os
 import secrets
@@ -20,15 +21,15 @@ class DeviceIO:
         self.capabilities=None
         self.last_keyword_metrics=None
         self.last_gnss=(0.0,"offline")
-        self.last_keys=(0.0,False,False)
+        self.last_keys=(0.0,False,False,False)
         self.last_pic=(0.0,False,'PIC_WAIT',0)
         self.lock=threading.RLock()
         self.io_turn=threading.Lock()
         self.s=None
         self.on_wake=None
-        self.pending_wake=False
         self.button_callback=None
-        self.pending_buttons=[]
+        self.key_events=queue.Queue(maxsize=32)
+        self.key_overflow=False
         self.wake_ids=[]
         self.next_retry=0
 
@@ -52,10 +53,12 @@ class DeviceIO:
         self.lines.reset()
         self.capabilities=None
         self.last_gnss=(0.0,"offline")
-        self.last_keys=(0.0,False,False)
+        self.last_keys=(0.0,False,False,False)
         self.last_pic=(0.0,False,'PIC_WAIT',0)
-        self.pending_buttons=[]
-        self.pending_wake=False
+        self.key_overflow=False
+        while True:
+            try:self.key_events.get_nowait()
+            except queue.Empty:break
         self.next_retry=time.monotonic()+1
 
     def line(self):
@@ -73,7 +76,7 @@ class DeviceIO:
                 self.last_gnss=(time.monotonic(),state)
             return '',None
         if p.get('type')=='key_state':
-            self.last_keys=(time.monotonic(),p.get('ready') is True,p.get('matrix') is True)
+            self.last_keys=(time.monotonic(),p.get('ready') is True,p.get('matrix') is True,p.get('overflow') is True)
             return '',None
         if p.get('type')=='status' and type(p.get('pic_online')) is bool:
             mode=p.get('mode')
@@ -86,39 +89,35 @@ class DeviceIO:
             key=p.get('id')
             if isinstance(key,str) and 1<=len(key)<=80 and key not in self.wake_ids:
                 self.wake_ids=(self.wake_ids+[key])[-32:]
-                if pair==('pic','WAKE'):
-                    self.pending_wake=True
-                else:
-                    self.pending_buttons=(self.pending_buttons+[pair])[-16:]
+                try:self.key_events.put_nowait((time.monotonic(),*pair))
+                except queue.Full:self.key_overflow=True
             return '',None
         return text,p
 
     def start(self,callback,button_callback=None):
         self.on_wake=callback
         self.button_callback=button_callback
+        threading.Thread(target=self.dispatch_keys,daemon=True).start()
         threading.Thread(target=self.listen,daemon=True).start()
+
+    def dispatch_keys(self):
+        # Do not hold the serial lock while calling Dialogue. Events decoded
+        # inside recording RPCs can still be dispatched immediately.
+        while True:
+            seen,source,action=self.key_events.get()
+            if time.monotonic()-seen>10:continue
+            try:
+                if (source,action)==('pic','WAKE') and self.on_wake:self.on_wake('PIC K1 长按')
+                elif self.button_callback:self.button_callback(source,action)
+            except Exception:pass
 
     def listen(self):
         while True:
-            wake=False;buttons=[]
             try:
                 with self.lock:
-                    try:
-                        self.line()
-                        if self.pending_wake:
-                            self.pending_wake=False
-                            wake=True
-                        buttons,self.pending_buttons=self.pending_buttons,[]
-                    except (OSError,serial.SerialException):
-                        self.close()
+                    try:self.line()
+                    except (OSError,serial.SerialException):self.close()
             except RuntimeError:time.sleep(.25)
-            if wake and self.on_wake:
-                try:self.on_wake('PIC K1 长按')
-                except Exception:pass
-            if self.button_callback:
-                for source,action in buttons:
-                    try:self.button_callback(source,action)
-                    except Exception:pass
             time.sleep(.015)
 
     def send(self,data):
@@ -138,10 +137,10 @@ class DeviceIO:
 
     def terminal_state(self):
         now=time.monotonic()
-        t,keys,matrix=self.last_keys
+        t,keys,matrix,overflow=self.last_keys
         pt,online,mode,alarm=self.last_pic
         fresh=now-t<=5 and keys
-        return {'keys':fresh,'matrix':fresh and matrix,'pic_online':now-pt<=5 and online,
+        return {'keys':fresh,'matrix':fresh and matrix,'key_overflow':self.key_overflow or (fresh and overflow),'pic_online':now-pt<=5 and online,
                 'pic_mode':mode if now-pt<=5 and online else 'PIC_WAIT','alarm':alarm if now-pt<=5 and online else 0}
 
     def gnss_state(self):
