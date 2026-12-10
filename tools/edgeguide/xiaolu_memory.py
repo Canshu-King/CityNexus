@@ -1,6 +1,7 @@
 """Optional per-browser local memory. No coordinates, tool handles or reasoning.
 Private Journey-bound turns are deliberately not written or reloaded.
 """
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -32,7 +33,7 @@ class Memory:
 
     def load(self,owner):
         if not self.path.is_file():return None
-        with self.lock,self._open() as db:
+        with self.lock, closing(self._open()) as db, db:
             row=db.execute("SELECT payload FROM memory WHERE owner=?",(self._key(owner),)).fetchone()
         if not row:return None
         data=json.loads(row[0])
@@ -49,11 +50,11 @@ class Memory:
               "preferred_mode":preferred}
         raw=json.dumps(data,ensure_ascii=False)
         if len(raw)>50000:raise ValueError("memory too large")
-        with self.lock,self._open() as db:
+        with self.lock, closing(self._open()) as db, db:
             db.execute("INSERT OR REPLACE INTO memory(owner,updated,payload) VALUES(?,?,?)",
                        (self._key(owner),time.time(),raw))
 
     def clear(self,owner):
         if not self.path.is_file():return
-        with self.lock,self._open() as db:
+        with self.lock, closing(self._open()) as db, db:
             db.execute("DELETE FROM memory WHERE owner=?",(self._key(owner),))

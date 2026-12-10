@@ -84,6 +84,19 @@ class RuntimeTests(unittest.TestCase):
         out,_=self.run_agent(m,state(),{"route":lambda a,s:{"destination":"津湾广场","mode":"walk","minutes":11}})
         self.assertIn("11分钟",out["answer"])
 
+    def test_stalled_reasoning_does_not_drop_the_task(self):
+        used=[]
+        def model(messages, reasoning, valid, deadline):
+            used.append(reasoning is not None)
+            if reasoning is not None:
+                reasoning("测试片段")
+                raise ModelUnavailable("stream stalled")
+            return reply("正常完成。")
+        result,events=self.run_agent(model,state(),{},reasoning=True)
+        self.assertEqual(used,[True,False])
+        self.assertEqual(result["answer"],"正常完成。")
+        self.assertTrue(any(k=="MODEL_STATUS" for k,_ in events))
+
     def test_private_journey_fact_is_local(self):
         m=Scripted(calls(action("journey",kind="next")),reply("我知道了。"))
         out,_=self.run_agent(m,state(),{"journey":lambda a,s:{"summary":"本地读取","local_answer":"私人行程：测试预约"}})

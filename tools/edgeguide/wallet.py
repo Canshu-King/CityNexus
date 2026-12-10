@@ -96,9 +96,19 @@ def live_position(owner):
                     return {'key':key,'source':'授权手机定位'}
     raise ValueError('板载 GPS 尚未定位。可等它定位、授权手机定位，或直接说出发地。')
 
-def nearby(query,owner):
+def tool_anchor(owner,anchor_key=None):
+    if anchor_key is None:return live_position(owner)
+    with lock:
+        prune(places)
+        record=places.get(anchor_key)
+        if not record or record[1]!=owner:raise ValueError('选定地标已过期，请重新确认')
+        name=record[2].get('name') or '指定地点'
+    return {'key':anchor_key,'source':'指定地标：'+name}
+
+
+def nearby(query,owner,anchor_key=None):
     if not amap:raise ValueError('附近查询需要启用高德地图')
-    loc=live_position(owner)
+    loc=tool_anchor(owner,anchor_key)
     with lock:
         prune(places)
         lease=places.get(loc['key'])
@@ -122,7 +132,7 @@ def agent_location(owner):
             raise ValueError('定位已撤销或过期')
     return {**loc,'city':region.get('city'),'district':region.get('district')}
 
-def agent_outing(query,owner,return_by,mode,stay_min,valid):
+def agent_outing(query,owner,return_by,mode,stay_min,valid,anchor_key=None):
     """One fresh origin, two real legs for each candidate; never estimate return
     by doubling the outbound leg. Only public POI descriptions leave the tool."""
     from xiaolu_agent import CHINA, parse_return
@@ -131,7 +141,7 @@ def agent_outing(query,owner,return_by,mode,stay_min,valid):
         raise ValueError('请指定步行或驾车，以及0至240分钟的停留时间')
     if not isinstance(query,str) or not 2<=len(query.strip())<=100:raise ValueError('请指定想找的地点')
     deadline=parse_return(return_by,datetime.now(CHINA))
-    loc=live_position(owner)
+    loc=tool_anchor(owner,anchor_key)
     with lock:
         prune(places)
         lease=places.get(loc['key'])

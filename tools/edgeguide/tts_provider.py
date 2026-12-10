@@ -4,6 +4,9 @@ No microphones, hardware access or downloads here. Keep the existing U8/8kHz
 wire format until a separately tested firmware protocol supports higher quality.
 """
 import asyncio
+from functools import lru_cache
+from pathlib import Path
+from threading import Lock
 from dataclasses import dataclass
 import json
 import os
@@ -44,6 +47,7 @@ class Settings:
     qwen_port: int = 8771
     qwen_key: str = ""
     timeout: int = 25
+    melo_model_dir: str = ""
 
     @classmethod
     def from_env(cls):
@@ -54,10 +58,11 @@ class Settings:
                    os.environ.get("EDGEGUIDE_TTS_ALLOW_NETWORK") == "1",
                    os.environ.get("EDGEGUIDE_TTS_FALLBACK", "windows") == "windows",
                    os.environ.get("EDGEGUIDE_TTS_FFMPEG", "ffmpeg"), port,
-                   os.environ.get("EDGEGUIDE_QWEN_KEY", ""), timeout)
+                   os.environ.get("EDGEGUIDE_QWEN_KEY", ""), timeout,
+                   os.environ.get("EDGEGUIDE_MELO_MODEL_DIR", ""))
 
     def validate(self):
-        if self.engine not in ("windows", "edge", "qwen"):
+        if self.engine not in ("windows", "edge", "qwen", "melo"):
             raise ValueError("unsupported TTS engine")
         if not 1024 <= self.qwen_port <= 65535 or not 3 <= self.timeout <= 120:
             raise ValueError("invalid TTS port or timeout")
@@ -71,13 +76,15 @@ class Settings:
                 raise ValueError("unsupported Qwen voice")
             if not re.fullmatch(r"[A-Za-z0-9_-]{24,128}", self.qwen_key):
                 raise ValueError("local Qwen service key missing or invalid")
+        if self.engine == "melo" and (not self.melo_model_dir or self.voice not in ("", "Melo Mandarin")):
+            raise ValueError("local Melo model directory required")
         if self.engine == "windows" and self.voice:
             raise ValueError("Windows fallback uses the existing Huihui voice")
 
     @property
     def selected_voice(self):
         return self.voice or {"qwen": "Serena", "edge": "zh-CN-XiaoxiaoNeural",
-                              "windows": "Microsoft Huihui Desktop"}[self.engine]
+                              "windows": "Microsoft Huihui Desktop", "melo": "Melo Mandarin"}[self.engine]
 
 
 @dataclass(frozen=True)
@@ -193,6 +200,49 @@ def edge_media(text, settings):
     return asyncio.run(asyncio.wait_for(_edge_stream(text, settings), settings.timeout))
 
 
+_melo_lock = Lock()
+
+
+@lru_cache(maxsize=1)
+def _melo_model(root):
+    import sherpa_onnx
+    files = {name: root / name for name in ("tokens.txt", "lexicon.txt", "date.fst", "phone.fst", "number.fst")}
+    files["model.onnx"] = next((root / n for n in ("model.int8.onnx", "model.onnx") if (root / n).is_file()), root / "model.onnx")
+    if not all(p.is_file() for p in files.values()):
+        raise RuntimeError("local Melo model files missing")
+    vits = sherpa_onnx.OfflineTtsVitsModelConfig(
+        model=str(files["model.onnx"]), tokens=str(files["tokens.txt"]),
+        lexicon=str(files["lexicon.txt"]), length_scale=1.0,
+        dict_dir=str(root / "dict") if (root / "dict").is_dir() else "",
+    )
+    config = sherpa_onnx.OfflineTtsConfig(
+        model=sherpa_onnx.OfflineTtsModelConfig(vits=vits, num_threads=1, provider="cpu"),
+        rule_fsts=",".join(str(files[k]) for k in ("date.fst", "phone.fst", "number.fst")),
+        max_num_sentences=1,
+    )
+    if not config.validate():
+        raise RuntimeError("local Melo model configuration invalid")
+    return sherpa_onnx.OfflineTts(config)
+
+
+def melo_media(text, settings):
+    # One shared local CPU model, no outgoing network requests or audio files.
+    import numpy as np
+    with _melo_lock:
+        result = _melo_model(Path(settings.melo_model_dir).resolve()).generate(text, sid=0, speed=1.03)
+    samples = np.asarray(result.samples, dtype=np.float32)
+    rate = int(result.sample_rate)
+    if samples.ndim != 1 or not 8000 <= rate <= 48000 or not 0 < samples.size <= rate * 8 or not np.isfinite(samples).all():
+        raise RuntimeError("invalid Melo output")
+    audio = BytesIO()
+    with wave.open(audio, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
+    return audio.getvalue()
+
+
 def native_media(text, settings):
     checked_text(text)
     settings.validate()
@@ -200,6 +250,8 @@ def native_media(text, settings):
         return qwen_media(text, settings)
     if settings.engine == "edge":
         return edge_media(text, settings)
+    if settings.engine == "melo":
+        return melo_media(text, settings)
     raise ValueError("native audition requires a neural engine")
 
 

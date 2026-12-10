@@ -76,7 +76,7 @@ def run_turn(dialogue,owner,d,g,q):
             return result
 
     if re.match(r'^(?:请)?记住[：:，, ]*',q):
-        fact=re.sub(r'^(?:请)?记住[：:，, ]*','',q).strip()
+        fact=re.sub(r'^(?:请)?记住[：:，, ]*','',q).strip().rstrip('。！？.!?').rstrip()
         if not 2<=len(fact)<=150:return finish('请说出想记住的内容。')
         if d.get('private_lease'):return finish('当前是私人行程。请在普通小路会话里保存偏好。')
         # Only explicit user text, not a model inference.
@@ -105,10 +105,17 @@ def run_turn(dialogue,owner,d,g,q):
         return {'places':rows,'exact_refs':exact,'summary':f'{dialogue.search_provider}返回{len(rows)}个候选'}
     if dialogue.lookup:tools['search']=search
 
+    def anchor(args,s):
+        ref=args.get('anchor')
+        if ref is None or ref=='here':return None
+        if not isinstance(ref,str):raise ValueError('地标引用无效')
+        return known_place(s,ref)['key']
+
     if dialogue.nearby:
         def nearby(args,s):
             term=require_string(args,'query')
-            r=dialogue.nearby(term,owner)
+            key=anchor(args,s)
+            r=dialogue.nearby(term,owner,key) if key else dialogue.nearby(term,owner)
             rows=place_rows(s,r['places'])
             emit('NEARBY_RESULTS',provider=dialogue.search_provider,query=term,places=rows[:3],message='基于'+r['source'])
             return {'places':rows,'source':r['source'],'summary':f'{r["source"]} · 返回{len(rows)}个候选'}
@@ -166,7 +173,9 @@ def run_turn(dialogue,owner,d,g,q):
                     if not valid():raise Cancelled()
                     emit('JOURNEY_CONTEXT',message=current['text'],evidence=current['evidence'],journey_path=current['journey_path'])
             deadline,protection=effective_return(target,datetime.now(CHINA),window)
-            result=dialogue.agent_outing(term,owner,deadline.isoformat(),mode,stay,valid)
+            key=anchor(args,s)
+            params=(term,owner,deadline.isoformat(),mode,stay,valid)
+            result=dialogue.agent_outing(*params,key) if key else dialogue.agent_outing(*params)
             if not valid():raise Cancelled()
             result['protection']=protection
             emit('AGENT_OUTING',**result)

@@ -15,7 +15,7 @@ MODES=("walk","drive","transit")
 CHINA=ZoneInfo("Asia/Shanghai")
 PROMPT="""你是小路，CityNexus 的实体旅行伙伴，不是表格提取器。
 理解用户真正想做什么。利用最近对话、确认过的偏好和当前任务。主动调用工具获得信息，依据真实结果继续选择工具，完成能完成的任务。
-用户说这里、当前位置、我现在的位置，调用定位；想去某处但未指定起点，先尝试定位。只想找附近好玩的、吃饭等，查附近，不强迫用户先给两个地名。
+用户说这里、当前位置、我现在的位置，调用定位；想去某处但未指定起点，先尝试定位。只想找附近好玩的、吃饭等，查附近，不强迫用户先给两个地名。用户明确给出参照地标时，先搜索，再将其引用作为 nearby 或 outing 的 anchor；不能把指定地标叫作用户当前位置。
 比较路线、换交通方式、改目的地时复用已经确认的任务；有返回期限时，调用往返测算，核对返程余量。若用户想在下一项行程前出去玩，且已授权行程，可以用return_by=journey，程序会读取真实时间窗口。
 问候、普通交流、设备用法可以直接自然回答。工具失败时保留成果，换可用路径或只问一个必要问题。
 手机是替代屏，PIC K1 长按切换候选、EC11 可用时按压确认；也可说第几个。不要要求旋转 EC11。
@@ -30,10 +30,10 @@ TOOL_SPECS={
  "clock":("当前北京时间",{}),
  "location":("板载GPS优先、授权手机定位备用；返回here",{}),
  "search":("真实地图地点搜索，返回短引用",{"query":"地名"}),
- "nearby":("根据实时定位找附近地点",{"query":"类别或关键词"}),
+ "nearby":("根据实时定位或明确指定地标找附近地点",{"query":"类别或关键词","anchor":"可选，明确地标短引用；省略时实时定位"}),
  "route":("计算真实路线，可比较不同交通方式",{"origin":"地点引用或here","destination":"地点引用或here","mode":"walk/drive/transit"}),
  "choose_place":("有实际歧义时请求实体确认",{"refs":["p1","p2"],"question":"确认哪个地点"}),
- "outing":("比较附近至多两个地点的真实往返时间、停留及最迟返程",{"query":"类别","return_by":"北京时间HH:MM、YYYY-MM-DDTHH:MM，或journey（已授权行程的出发窗口）","mode":"walk/drive","stay_min":30}),
+ "outing":("比较附近至多两个地点的真实往返时间、停留及最迟返程",{"query":"类别","anchor":"可选，明确地标短引用；省略时实时定位","return_by":"北京时间HH:MM、YYYY-MM-DDTHH:MM，或journey（已授权行程的出发窗口）","mode":"walk/drive","stay_min":30}),
  "compass":("读取电子罗盘磁北朝向与校准状态",{}),
  "journey":("读取已授权行程的当前活动/下一站/时间窗/预约/已有调整建议/守护状态",{"kind":"current/next/deadline/commitments/replans/guardian"}),
 }
@@ -225,6 +225,8 @@ class Agent:
         messages+=clean_history(s)
         messages.append({"role":"user","content":query})
         completed=[];seen=set();count=0;local_answer=None
+        show_thought=reasoning
+        retried_limit=False
         for step in range(MAX_STEPS):
             if not valid():raise Cancelled()
             if time.monotonic()>=deadline:break
@@ -235,7 +237,17 @@ class Agent:
                 if not valid():raise Cancelled()
                 emit("MODEL_REASONING" if part else "MODEL_REASONING_EMPTY",**({"message":part} if part else {}),provider="DeepSeek-Flash",step=step+1)
             try:
-                raw=self.model_turn(messages,thought if reasoning else None,valid,deadline)
+                try:
+                    raw=self.model_turn(messages,thought if show_thought else None,valid,deadline)
+                except gateway.ModelUnavailable as ex:
+                    # The preview is optional. A stalled/incomplete thought stream
+                    # must not discard real tool results or break the task.
+                    if not show_thought or ex.code not in ("MODEL_UNAVAILABLE","MODEL_FORMAT") or deadline-time.monotonic()<8:
+                        raise
+                    show_thought=False
+                    emit("MODEL_REASONING_EMPTY",provider="DeepSeek-Flash",step=step+1)
+                    emit("MODEL_STATUS",message="思考流中断，本轮改用快速决策继续已有任务")
+                    raw=self.model_turn(messages,None,valid,deadline)
                 if not valid():raise Cancelled()
                 action=parse_action(raw)
             except ProtocolError as ex:
@@ -245,6 +257,9 @@ class Agent:
             except gateway.ModelUnavailable as ex:
                 msg=gateway.STATUS_MESSAGES.get(ex.code,"模型暂未响应")
                 emit("TOOL_FAILED",tool="DeepSeek · 决策",message=msg,ms=round((time.monotonic()-t)*1000))
+                if ex.code=="MODEL_RATE_LIMITED" and not retried_limit and step+1<MAX_STEPS and max(time.monotonic(),gateway.cooldown_until)<deadline-8:
+                    retried_limit=True
+                    continue
                 if not completed:raise
                 break
             emit("TOOL_COMPLETED",tool="DeepSeek · 决策",message="已选择下一步" if "actions" in action else "已组织结论",ms=round((time.monotonic()-t)*1000))

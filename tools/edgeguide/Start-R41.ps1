@@ -6,6 +6,7 @@
  [ValidateRange(1,65535)][int]$JourneyBackendPort,
  [string]$IdfPython,
  [string]$SpeechModel,
+ [string]$MeloModelDir,
  [ValidateSet('amap','global')][string]$MapProvider,
  [string]$AmapCity,
  [switch]$DeviceFirmware,
@@ -56,6 +57,13 @@ $env:EDGEGUIDE_R41_QUIET=if($Quiet){'1'}else{'0'}
 $env:EDGEGUIDE_R41_NEW_PIC=if($NewPic){'1'}else{'0'}
 $env:EDGEGUIDE_R41_DEVICE=if($DeviceFirmware -and !$NoBoard){'1'}else{'0'}
 $env:EDGEGUIDE_DEPS=Join-Path $state 'deps'
+if($MeloModelDir){
+ $env:EDGEGUIDE_MELO_MODEL_DIR=(Resolve-Path -LiteralPath $MeloModelDir).Path
+ $env:EDGEGUIDE_TTS_ENGINE='melo'
+ $env:EDGEGUIDE_TTS_VOICE=''
+ $env:EDGEGUIDE_TTS_FALLBACK='windows'
+ if(Test-Path 'C:\ffmpeg\bin\ffmpeg.exe'){$env:EDGEGUIDE_TTS_FFMPEG='C:\ffmpeg\bin\ffmpeg.exe'}
+}
 if(!$SpeechModel){
  $SpeechModel=Join-Path $state 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17'
  if(!(Test-Path (Join-Path $SpeechModel 'model.int8.onnx'))){$SpeechModel=Join-Path $state 'vosk-model-small-cn-0.22'}
