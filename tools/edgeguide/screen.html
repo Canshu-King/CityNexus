@@ -101,6 +101,7 @@ E('chat-clear').onclick=async()=>{
 };
 renderChat();
 if(location.hash==='#chat'){E('chat').open=true;}
+let reconnectOnOpen=location.hash==='#reconnect';
 function addTrace(x){
  const isTool=['TOOL_STARTED','TOOL_COMPLETED','TOOL_FAILED'].includes(x.kind);
  if(!isTool&&!['ROUTE_INTENT','TRANSCRIBING','LOCATION_BROWSER'].includes(x.kind))return;
@@ -285,6 +286,11 @@ async function poll(){
   if(terminal.selection&&choices.length&&Number.isInteger(terminal.selection.index)){selected=terminal.selection.index;list('choice-list',choices);}
   else if(d.terminal&&!terminal.selection&&choices.length){choices=[];E('choices').hidden=true;}
   renderTerminal();
+  if(reconnectOnOpen&&!chatBusy&&!binding){
+    reconnectOnOpen=false;
+    history.replaceState(null,'',location.pathname+location.search);
+    E('bind').click();
+  }
  }catch{
   if(live){clean();resetTrace();live=false;chatButtons();}E('board-gps').textContent='板载 GPS：连接已中断';E('connection').textContent='连接已中断';E('status').textContent='暂未连接';E('hint').textContent='检查手机和 EdgeGuide 的连接。旧路线不会当作实时结果。';stage='ready';E('bind').hidden=true;
  }finally{polling=false;setTimeout(poll,dayDelay());}
