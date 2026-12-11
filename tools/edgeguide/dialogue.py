@@ -226,6 +226,7 @@ class Dialogue:
             from terminal_control import snapshot
             hw=self.terminal_hardware() if self.terminal_hardware else {}
             return {'terminal':{**snapshot(d),'hardware':hw,'reasoning':bool(d.get('show_reasoning'))},'id':d['id'],'seq':d['seq'],'active':d['active'],'busy':d['busy'],
+                'k1_toggle':bool(getattr(self,'device_toggle',None)),
                 'armed':self.arm_owner==owner,'ec11_available':self.ec11_seen,'board_keyword':self.board_owner==owner,'muted':d['muted'],'audio_available':bool(self.speak),'events':[x for x in d['events'] if x['seq']>after]}
 
     def arm(self,owner,*,screen=False):
@@ -479,6 +480,52 @@ class Dialogue:
         if self.device_listen and (source.startswith("PIC") or source in (WORD_SOURCE,BOARD_WORD_SOURCE)):
             for _ in range(10):
                 if not self.valid(d,g) or not self.device_capture(owner,d,g):break
+
+    def toggle_k1(self,owner,d):
+        device_toggle=getattr(self,'device_toggle',None)
+        if not device_toggle:return None
+        with self.mu:
+            if event:=d.get('k1_stop'):
+                if not event.is_set():
+                    event.set()
+                    return '正在结束录音'
+                return '请稍候'
+            if d['busy']:return '当前任务执行中'
+            if not d['active']:self.start(owner,source='PIC K1 短按',greet=False)
+            g=d['generation']
+            event=threading.Event()
+            d['k1_stop']=event
+            d['busy']=True
+            d['turn']+=1
+        def capture():
+            delegated=False
+            def started():
+                with self.mu:
+                    if self.valid(d,g):
+                        d['k1_recording']=True
+                        self.emit(d,g,'RECORDING',message='正在听，再按一下 K1 结束')
+            def finished():
+                with self.mu:
+                    d.pop('k1_recording',None)
+                    if self.valid(d,g):
+                        self.emit(d,g,'TRANSCRIBING',message='录音结束，正在识别')
+            try:
+                samples=device_toggle(lambda:self.valid(d,g),event,started,finished)
+                if samples is None:
+                    if self.valid(d,g):self.emit(d,g,'ERROR',message='未取得有效语音，请按 K1 重试')
+                    return
+                delegated=True
+                self.run(owner,d,g,DEVICE,samples,None)
+            except Exception:
+                self.emit(d,g,'ERROR',message='按键录音失败，请检查 ESP32 是否支持停止录音')
+            finally:
+                with self.mu:
+                    if d.get('k1_stop') is event:
+                        d.pop('k1_stop',None)
+                        d.pop('k1_recording',None)
+                    if not delegated:self.finish(d,g)
+        threading.Thread(target=capture,daemon=True).start()
+        return '正在准备录音'
 
     def device_capture(self,owner,d,g):
         with self.mu:

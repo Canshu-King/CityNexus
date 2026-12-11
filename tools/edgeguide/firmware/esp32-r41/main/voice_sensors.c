@@ -23,6 +23,7 @@
 #define PCM_CHUNK_MAX 1536u
 #define RECORD_MIN_MS 500u
 #define RECORD_MAX_MS 4000u
+#define RECORD_MANUAL_MAX_MS 8000u
 #define RETAIN_US (90LL*1000000LL)
 #define MIC_SDA GPIO_NUM_11
 #define MAG_ADDRESS 0x2cu
@@ -34,7 +35,7 @@ static struct {
     unsigned ms, bytes;
     int16_t *data;
     const char *code;
-    bool cancel,vad;
+    bool cancel,vad,manual,stop;
     unsigned rate;
     int64_t expires_at;
 } r;
@@ -52,7 +53,7 @@ static unsigned uint_field(const cJSON *msg,const char *name,unsigned invalid,un
     return (double)n==v->valuedouble?n:invalid;
 }
 static void clear_record(void) {
-    if(r.data){memset(r.data,0,(size_t)r.ms*RATE/1000u*sizeof(*r.data));free(r.data);}
+    if(r.data){memset(r.data,0,(size_t)r.ms*(r.manual?RATE/2:RATE)/1000u*sizeof(*r.data));free(r.data);}
     memset(&r,0,sizeof(r));
 }
 void eg_sensor_init(void) { guard=xSemaphoreCreateMutexStatic(&lock_store); }
@@ -67,6 +68,11 @@ bool eg_rec_active(void) {
     xSemaphoreTake(guard,portMAX_DELAY);bool active=r.state==RECORDING;xSemaphoreGive(guard);
     return active;
 }
+static bool rec_stop_requested(void) {
+    xSemaphoreTake(guard,portMAX_DELAY);bool stop=r.stop;xSemaphoreGive(guard);
+    return stop;
+}
+
 static bool rec_cancelled(void) {
     xSemaphoreTake(guard,portMAX_DELAY);bool cancelled=r.cancel;xSemaphoreGive(guard);
     return cancelled;
@@ -76,7 +82,9 @@ static void capture(void *arg) {
     (void)arg;
     i2s_chan_handle_t mic=NULL;
     const char *error=NULL;
-    const unsigned wanted=r.ms*RATE/1000u;
+    const unsigned wanted=r.ms*r.rate/1000u;
+    const bool manual=r.manual;
+    int16_t pending=0;bool half=false;
     unsigned copied=0;
     const bool vad=r.vad;
     bool speech=!vad;
@@ -101,7 +109,7 @@ static void capture(void *arg) {
     int32_t words[320];
     int64_t deadline=esp_timer_get_time()+((int64_t)r.ms+(vad?11000:1500))*1000;
     while(copied<wanted && esp_timer_get_time()<deadline){
-        if(rec_cancelled())break;
+        if(rec_cancelled() || (manual && rec_stop_requested()))break;
         size_t count=0;
         esp_err_t e=i2s_channel_read(mic,words,sizeof(words),&count,100);
         if(e!=ESP_OK&&e!=ESP_ERR_TIMEOUT){error="MIC_I2S_READ";break;}
@@ -127,13 +135,18 @@ static void capture(void *arg) {
             if(skip){--skip;continue;}
             /* Existing H4.1 lead uses INMP441 LEFT slot; signed MSB 16 bits. */
             int16_t sample=(int16_t)(words[frame*2u]>>16);
+            if(manual){
+                if(!half){pending=sample;half=true;continue;}
+                sample=(int16_t)(((int)pending+sample)/2);half=false;
+            }
             r.data[copied++]=sample;
             if(sample<min)min=sample;
             if(sample>max)max=sample;
         }
     }
     if(!error && !speech)error="WAKE_NO_SPEECH";
-    if(!error && !vad && copied!=wanted)error="MIC_CAPTURE_INCOMPLETE";
+    if(!error && !vad && !manual && copied!=wanted)error="MIC_CAPTURE_INCOMPLETE";
+    if(!error && manual && copied<2000u)error="MIC_CAPTURE_TOO_SHORT";
     if(!error && vad){
         for(unsigned i=0;i<copied/2;i++)r.data[i]=(int16_t)(((int)r.data[2*i]+r.data[2*i+1])/2);
         copied/=2;
@@ -146,7 +159,7 @@ done:
     if(r.cancel) clear_record();
     else {
         if(error){memset(r.data,0,(size_t)wanted*sizeof(*r.data));free(r.data);r.data=NULL;}
-        r.bytes=error?0u:copied*2u;r.code=error;r.rate=vad?RATE/2:RATE;
+        r.bytes=error?0u:copied*2u;r.code=error;if(vad)r.rate=RATE/2;
         r.state=error?ERROR:READY;r.expires_at=esp_timer_get_time()+RETAIN_US;
     }
     xSemaphoreGive(guard);
@@ -154,20 +167,21 @@ done:
 }
 
 static void rec_start(const cJSON *msg,const char *id) {
-    unsigned ms=uint_field(msg,"ms",0,RECORD_MAX_MS);
+    const bool manual=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg,"manual"));
+    unsigned ms=uint_field(msg,"ms",0,manual?RECORD_MANUAL_MAX_MS:RECORD_MAX_MS);
     const char *err=NULL;
     const bool vad=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg,"vad"));
-    if(ms<(vad?1000u:RECORD_MIN_MS))err="BAD_DURATION";
+    if((manual && vad) || ms<(vad?1000u:RECORD_MIN_MS))err="BAD_DURATION";
     else if(!guard)err="MIC_UNAVAILABLE";
     else {
         bool voice_busy=eg_voice_has_buffer();
         xSemaphoreTake(guard,portMAX_DELAY);
         if(r.state!=EMPTY&&!strcmp(r.id,id)){
-            if(r.cancel)err="REC_CANCELLING";else if(r.ms!=ms||r.vad!=vad)err="REC_ID_CONFLICT";
+            if(r.cancel)err="REC_CANCELLING";else if(r.ms!=ms||r.vad!=vad||r.manual!=manual)err="REC_ID_CONFLICT";
         } else if(r.state==RECORDING || voice_busy)err="MIC_BUSY";
         else {
-            clear_record();r.ms=ms;r.vad=vad;
-            r.data=heap_caps_malloc((size_t)ms*RATE/1000u*sizeof(*r.data),MALLOC_CAP_8BIT);
+            clear_record();r.ms=ms;r.vad=vad;r.manual=manual;r.rate=manual?RATE/2:RATE;
+            r.data=heap_caps_malloc((size_t)ms*r.rate/1000u*sizeof(*r.data),MALLOC_CAP_8BIT);
             if(!r.data){clear_record();err="MIC_NO_MEMORY";}
             else {
                 strcpy(r.id,id);r.state=RECORDING;
@@ -214,6 +228,19 @@ static void rec_chunk(const cJSON *msg,const char *id) {
     if(err)printf("{\"v\":1,\"type\":\"record_chunk\",\"id\":\"%s\",\"ok\":false,\"code\":\"%s\"}\n",id,err);
     else printf("{\"v\":1,\"type\":\"record_chunk\",\"id\":\"%s\",\"ok\":true,\"offset\":%u,\"bytes\":%u,\"data_b64\":\"%.*s\",\"eof\":%s}\n",id,offset,bytes,(int)wrote,encoded,eof?"true":"false");
 }
+static void rec_stop(const char *id) {
+    bool ok=false;
+    if(guard){
+        xSemaphoreTake(guard,portMAX_DELAY);
+        if(r.manual && !strcmp(r.id,id) && !r.cancel &&
+           (r.state==RECORDING || r.state==READY)){
+            r.stop=true;ok=true;
+        }
+        xSemaphoreGive(guard);
+    }
+    printf("{\"v\":1,\"type\":\"record_stopped\",\"id\":\"%s\",\"ok\":%s}\n",id,ok?"true":"false");
+}
+
 static void rec_release(const char *id) {
     if(guard){
         xSemaphoreTake(guard,portMAX_DELAY);
@@ -287,6 +314,7 @@ bool eg_sensor_command(const cJSON *msg,const char *kind,const char *id) {
     if(!strcmp(kind,"record_start"))rec_start(msg,id);
     else if(!strcmp(kind,"record_status"))rec_status(id);
     else if(!strcmp(kind,"record_chunk"))rec_chunk(msg,id);
+    else if(!strcmp(kind,"record_stop"))rec_stop(id);
     else if(!strcmp(kind,"record_release"))rec_release(id);
     else if(!strcmp(kind,"get_compass"))compass(id);
     else return false;

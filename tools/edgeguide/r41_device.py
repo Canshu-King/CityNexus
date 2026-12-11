@@ -212,6 +212,49 @@ class DeviceIO:
         caps=self.get_caps()
         return 1536 if caps.get('record_chunk_max')==1536 else 768
 
+    def record_toggle(self,valid,stopped,started,finished):
+        with self.io_turn:
+            if not valid():return None
+            if self.get_caps().get('record_stop') is not True:
+                raise RuntimeError('ESP32 尚不支持 K1 停止录音')
+            key=secrets.token_hex(6)
+            def rpc(kind,want,**kw):
+                with self.lock:return self.get(kind,want,id=key,**kw)
+            try:
+                rpc('record_start','record_started',ms=8000,manual=True)
+                started()
+                deadline=time.monotonic()+10
+                stop_sent=False
+                while valid() and time.monotonic()<deadline:
+                    if stopped.is_set() and not stop_sent:
+                        # The recording may have just reached its limit; read status after the stop request.
+                        rpc('record_stop','record_stopped')
+                        stop_sent=True
+                    v=rpc('record_status','record_status')
+                    if v.get('state')=='ready':break
+                    if v.get('state')=='error':
+                        if v.get('code')=='MIC_CAPTURE_TOO_SHORT':return None
+                        raise RuntimeError(v.get('code','板载录音失败'))
+                    time.sleep(.04)
+                else:return None
+                finished()
+                n=v.get('bytes')
+                if v.get('rate')!=8000 or v.get('format')!='pcm_s16le' or type(n) is not int or not 4000<=n<=128000 or n%2:
+                    raise RuntimeError('按键录音格式无效')
+                data=bytearray()
+                limit=self.chunk_limit()
+                while valid() and len(data)<n:
+                    block=rpc('record_chunk','record_chunk',offset=len(data),limit=limit)
+                    part=base64.b64decode(block['data_b64'],validate=True)
+                    if block.get('offset')!=len(data) or block.get('bytes')!=len(part) or not 0<len(part)<=limit or len(data)+len(part)>n:
+                        raise RuntimeError('按键录音块无效')
+                    data.extend(part)
+                if len(data)!=n or not valid():return None
+                return [v/32768 for (v,) in struct.iter_unpack('<h',data) for _ in range(2)]
+            finally:
+                try:rpc('record_release','record_released')
+                except Exception:pass
+
     def keyword_ready(self):
         return self.get_caps().get('board_vad') is True
 

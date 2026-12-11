@@ -145,7 +145,7 @@ function renderTerminal(){
  E('terminal-body').dataset.choosing=String(choices.length>0);
  E('choice-controls').textContent=choices.length?physicalHint('pick'):'';
  E('route-empty').hidden=!E('route').hidden||!E('agent-panel').hidden;
- E('key-1').textContent=expandedKeys?'听取 / 唤醒':(choices.length?'长按切换':'长按唤醒');
+ E('key-1').textContent=expandedKeys?(k1Toggle?(stage==='manual'?'结束录音':'开始录音'):'听取 / 唤醒'):(choices.length?'长按切换':'长按唤醒');
  E('key-2').textContent=expandedKeys?(choices.length?'下一个':'下一页'):'未启用';
  E('key-4').textContent=expandedKeys?(choices.length?'上一个':'上一页'):'未启用';
  E('key-3').textContent=expandedKeys?(choices.length?'确认':({home:'重播',route:'重播',journey:'查询',work:'思考开关',device:'读取'}[currentPage])):(pinConfirm&&choices.length?'EC11确认':'未启用');
@@ -154,14 +154,15 @@ function renderTerminal(){
 function tickClock(){E('clock').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false}).format(new Date());}
 tickClock();setInterval(tickClock,10000);
 function error(message){E('error').textContent=message||'';E('error').hidden=!message;}
+const k1Toggle=document.querySelector('meta[name="edgeguide-k1-toggle"]')!==null;
 function physicalHint(state){
- const wake=expandedKeys?'短按 PIC K1 唤醒；有出发提醒时，短按确认提醒，长按唤醒。':'长按 PIC K1 唤醒。';
+ const wake=k1Toggle&&expandedKeys?'短按 K1 开始录音；有出发提醒时先确认提醒。':expandedKeys?'短按 PIC K1 唤醒；有出发提醒时，短按确认提醒，长按唤醒。':'长按 PIC K1 唤醒。';
  if(state==='pick')return expandedKeys?'K2 选下一项，K4 选上一项，K3 确认。':'长按 K1 切换候选，说「第几个」确认。';
  return wake;
 }
 function setStage(next){
  stage=next;
- const labels={ready:['待机',physicalHint('ready')],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','说说你想做什么。小路会自己查工具。'],working:['正在行动','小路正在理解、查询并比较方案。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点',physicalHint('pick')],done:['对话结束',physicalHint('done')]};
+ const labels={manual:['正在听','说完再短按一下 K1。最多录 8 秒。'],ready:['待机',physicalHint('ready')],wake:['已唤醒','等问候结束，再说你的问题。'],listen:['正在听','说说你想做什么。小路会自己查工具。'],working:['正在行动','小路正在理解、查询并比较方案。'],talk:['正在播报','路线与字幕会同步显示在这里。'],pick:['确认地点',physicalHint('pick')],done:['对话结束',physicalHint('done')]};
  const value=labels[next]||labels.ready;E('status').textContent=value[0];E('hint').textContent=value[1];
 }
 function clean(){
@@ -219,7 +220,8 @@ function event(x){
  else if(kind==='AGENT_FALLBACK'){E('agent-panel').hidden=false;E('agent-summary').textContent=x.message;}
  else if(kind==='MODEL_REASONING'&&E('model-thought').checked){E('deepseek-thought').hidden=false;const pre=E('thought-text');if(pre.dataset.step!==String(x.step||1)){pre.textContent+='\n\n［第 '+(x.step||1)+' 轮］\n';pre.dataset.step=String(x.step||1);}pre.textContent=(pre.textContent+x.message).slice(0,48000);pre.scrollTop=pre.scrollHeight;}
  else if(kind==='MODEL_REASONING_EMPTY'&&E('model-thought').checked){if(!E('thought-text').textContent){E('deepseek-thought').hidden=false;E('thought-text').textContent='本次模型调用没有返回思考文本。';}}
- else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':'listen');}
+ else if(kind==='RECORDING'&&k1Toggle&&x.message.includes('K1')){setStage('manual');}
+ else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':kind==='LISTENING'&&k1Toggle?'ready':'listen');}
  else if(['AGENT_WORKING','TRANSCRIBING','TOOL_STARTED'].includes(kind)){setStage('working');}
  else if(kind==='USER_TRANSCRIPT'){E('heard').textContent='你：'+x.message;E('said').textContent='';E('reply').hidden=false;}
  else if(kind==='ASSISTANT_TEXT'){E('said').textContent='小路：'+x.message;E('reply').hidden=false;}

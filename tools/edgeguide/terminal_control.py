@@ -208,6 +208,8 @@ def handle(dialogue,owner,d,action):
     if action=="K2_LONG":return notice(dialogue,d,action,"PIC 已清除通信错误灯")
     if action in ("K1_SHORT","K1_LONG"):
         d.pop("terminal_menu_focus",None)
+        if action=="K1_SHORT" and getattr(dialogue,"device_toggle",None):
+            return notice(dialogue,d,action,dialogue.toggle_k1(owner,d))
         if d["busy"]:return notice(dialogue,d,action,"当前任务执行中")
         if not d["active"]:
             dialogue.start(owner,source="PIC K1 "+("长按" if action.endswith("LONG") else "短按"))

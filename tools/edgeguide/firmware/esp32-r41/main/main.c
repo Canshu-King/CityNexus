@@ -344,7 +344,7 @@ static void command_json(const char *s){
             printf("{\"v\":1,\"type\":\"wake_enabled\",\"id\":\"%s\",\"ok\":%s,\"enabled\":%s}\n",
                    id,ok?"true":"false",business?"true":"false");
         } else if(!strcmp(kind,"get_capabilities")){
-            printf("{\"v\":1,\"type\":\"capabilities\",\"id\":\"%s\",\"firmware\":\"EdgeGuide-CityNexus-R4.1-Voice\",\"board_vad\":true,\"greeting_cache\":true,\"record_chunk_max\":1536,\"record\":true,\"compass\":true,\"wake_enabled\":%s}\n",id,business?"true":"false");
+            printf("{\"v\":1,\"type\":\"capabilities\",\"id\":\"%s\",\"firmware\":\"EdgeGuide-CityNexus-R4.1-Voice\",\"board_vad\":true,\"record_stop\":true,\"greeting_cache\":true,\"record_chunk_max\":1536,\"record\":true,\"compass\":true,\"wake_enabled\":%s}\n",id,business?"true":"false");
         } else if(!strcmp(kind,"get_gps")){
             eg_gnss_get(id);
         } else if(!strcmp(kind,"get_status")||!strcmp(kind,"sync_journey")){

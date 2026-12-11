@@ -376,6 +376,7 @@ def setup_dialogue():
         d.agent_outing=agent_outing if amap else None
         d.agent_location=agent_location
     if device:
+        d.device_toggle=device.record_toggle if os.environ.get("EDGEGUIDE_K1_TOGGLE")=="1" else None
         d.speaker_volume=speaker_volume
         board_gnss=device.gnss
         board_gnss_state=device.gnss_state
@@ -388,6 +389,8 @@ def voice_page(name):
     data=(folder/name).read_bytes()
     if getattr(dialogue,'speak_english',None):
         data=data.replace(b'</head>',b'<meta name="edgeguide-bilingual-demo" content="enabled"></head>',1)
+    if getattr(dialogue,'device_toggle',None):
+        data=data.replace(b'</head>',b'<meta name="edgeguide-k1-toggle" content="enabled"></head>',1)
     return data
 dialog_html=voice_page('dialogue.html')
 screen_html=voice_page('screen.html')

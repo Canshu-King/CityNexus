@@ -13,6 +13,7 @@
  [switch]$NewPic,
  [switch]$Quiet,
  [switch]$BilingualDemo,
+ [switch]$K1Toggle,
  [switch]$NoBoard,
  [switch]$ShowScreen,
  [switch]$NoBrowser
@@ -38,6 +39,7 @@ if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyConti
  if($p.Content -notmatch 'id="subtitles"'){throw 'Port 8769 is occupied by another app.'}
  $activeBilingual=$p.Content -match 'name="edgeguide-bilingual-demo" content="enabled"'
  if($activeBilingual -ne [bool]$BilingualDemo){throw 'Running wallet uses a different bilingual mode. Stop only the verified existing wallet and restart with the intended flag.'}
+ if(($p.Content -match 'name="edgeguide-k1-toggle" content="enabled"') -ne [bool]$K1Toggle){throw 'Running wallet uses a different K1 recording mode.'}
  if($env:EDGEGUIDE_MAP_PROVIDER){
   try{$map=Invoke-RestMethod 'http://127.0.0.1:8769/edgeguide-wallet/map-info' -TimeoutSec 3}catch{throw 'Existing wallet does not expose map configuration; stop the verified old process before restarting.'}
   if($map.mode -ne $env:EDGEGUIDE_MAP_PROVIDER -or ($map.mode -eq 'amap' -and $map.city -ne $env:EDGEGUIDE_AMAP_CITY)){throw 'Running wallet uses different map settings; stop the verified old process and restart.'}
@@ -58,6 +60,8 @@ if($PSBoundParameters.ContainsKey('JourneyBackendPort')){$env:EDGEGUIDE_JOURNEY_
 $env:EDGEGUIDE_R41='1'
 $env:EDGEGUIDE_R41_QUIET=if($Quiet){'1'}else{'0'}
 $env:EDGEGUIDE_BILINGUAL_DEMO=if($BilingualDemo){'1'}else{'0'}
+if($K1Toggle -and (!$DeviceFirmware -or !$NewPic -or $NoBoard)){throw 'K1Toggle requires the physical ESP32 and PIC.'}
+$env:EDGEGUIDE_K1_TOGGLE=if($K1Toggle){'1'}else{'0'}
 $env:EDGEGUIDE_R41_NEW_PIC=if($NewPic){'1'}else{'0'}
 $env:EDGEGUIDE_R41_DEVICE=if($DeviceFirmware -and !$NoBoard){'1'}else{'0'}
 $env:EDGEGUIDE_DEPS=Join-Path $state 'deps'
@@ -87,7 +91,7 @@ for($i=0;$i -lt 20;$i++){
  if($job.HasExited){break}
  try{
   $page=Invoke-WebRequest $url -TimeoutSec 2
-  if($page.StatusCode -eq 200 -and (($page.Content -match 'name="edgeguide-bilingual-demo" content="enabled"') -eq [bool]$BilingualDemo)){$ready=$true;break}
+  if($page.StatusCode -eq 200 -and (($page.Content -match 'name="edgeguide-bilingual-demo" content="enabled"') -eq [bool]$BilingualDemo) -and (($page.Content -match 'name="edgeguide-k1-toggle" content="enabled"') -eq [bool]$K1Toggle)){$ready=$true;break}
  }catch{}
  Start-Sleep -Milliseconds 350
 }
