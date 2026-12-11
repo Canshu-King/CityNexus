@@ -48,7 +48,7 @@ main{max-width:46rem;height:100dvh;min-height:0;padding:0;gap:0;overflow:hidden;
 <section class="panel" data-page="device"><div class="tag">矩阵键盘 / 快捷键布局</div><p class="journey-meta" id="matrix-state">待确认矩阵能力。</p><div class="matrix-guide"><div><b>2 / 8</b>上下</div><div><b>4 / 6</b>翻页</div><div><b>5</b>确认 / 重播</div><div><b>*</b>返回 / 主菜单</div><div><b>A</b>音量＋</div><div><b>B</b>音量− / 静音</div></div></section></div><footer class="terminal-footer"><div class="keys" aria-label="实体按键说明"><div class="keycap" data-k="K1"><b>K1</b><span id="key-1">对话</span></div><div class="keycap" data-k="K2"><b>K2</b><span id="key-2">下一页</span></div><div class="keycap" data-k="K3"><b>K3</b><span id="key-3">确认</span></div><div class="keycap" data-k="K4"><b>K4</b><span id="key-4">上一页</span></div></div><div class="footer-note"><span id="terminal-notice">连接实体按键后操作</span><span id="hw-tip">长按 K4 结束</span></div><details class="manual"><summary>初次连接 / 网页备用操作</summary><div class="manual-row"><button id="bind-copy" type="button">连接按键</button><button id="touch-record" type="button" hidden>开始录音</button><button type="button" data-fallback="home">对话</button><button type="button" data-fallback="route">路线</button><button type="button" data-fallback="journey">行程</button><button type="button" data-fallback="work">执行</button><button type="button" data-fallback="device">仪表</button></div><a href="/edgeguide-wallet/dialog">调试与麦克风设置</a></details></footer>
 </main><script>
 const E=id=>document.getElementById(id), root='/edgeguide-wallet/';
-let seq=0, session='', polling=false, binding=false, armed=false, stage='ready', live=false, pinConfirm=false, expandedKeys=false, matrixKeys=false, currentPage='home';
+let seq=0, session='', polling=false, binding=false, armed=false, picOnline=false, stage='ready', live=false, pinConfirm=false, expandedKeys=false, matrixKeys=false, currentPage='home';
 let choices=[],selected=-1, trace=[], locationUntil=0, locationBusy=false, locationGeneration=0, traceTurn=-1;
 function resetTrace(){E('deepseek-thought').hidden=true;E('thought-text').textContent='';delete E('thought-text').dataset.step;trace=[];E('trace-count').textContent='';E('trace-list').replaceChildren();E('trace-status').textContent='等待本轮执行记录。';}
 const CHAT_STORAGE='edgeguide.chat.v1', prefModes=['walk','transit','drive'];
@@ -146,10 +146,11 @@ function renderTerminal(){
  E('choice-controls').textContent=choices.length?physicalHint('pick'):'';
  E('route-empty').hidden=!E('route').hidden||!E('agent-panel').hidden;
  E('key-1').textContent=expandedKeys?(k1Toggle?(stage==='manual'?'结束录音':'开始录音'):'听取 / 唤醒'):(choices.length?'长按切换':'长按唤醒');
- E('key-2').textContent=expandedKeys?(choices.length?'下一个':'下一页'):'未启用';
- E('key-4').textContent=expandedKeys?(choices.length?'上一个':'上一页'):'未启用';
- E('key-3').textContent=expandedKeys?(choices.length?'确认':({home:'重播',route:'重播',journey:'查询',work:'思考开关',device:'读取'}[currentPage])):(pinConfirm&&choices.length?'EC11确认':'未启用');
- E('bind-copy').disabled=binding||armed;
+ E('key-2').textContent=expandedKeys?(choices.length?'下一个':'下一页'):'待连接';
+ E('key-4').textContent=expandedKeys?(choices.length?'上一个':'上一页'):'待连接';
+ E('key-3').textContent=expandedKeys?(choices.length?'确认':({home:'重播',route:'重播',journey:'查询',work:'思考开关',device:'读取'}[currentPage])):(pinConfirm&&choices.length?'EC11确认':'待连接');
+ E('bind-copy').disabled=binding||!live||chatBusy;
+ E('bind-copy').textContent=armed?'重新连接按键':'连接按键';
  E('touch-record').hidden=!k1Toggle||!armed;
  E('touch-record').disabled=chatBusy&&stage!=='manual';
  E('touch-record').textContent=stage==='manual'?'结束录音':'开始录音';
@@ -260,7 +261,7 @@ async function poll(){
   const rebooted=d.seq<seq||(session&&session!==d.id);seq=rebooted?0:d.seq;session=d.id;expireLocation();
   armed=Boolean(d.armed);live=true;chatBusy=Boolean(d.busy);chatActive=Boolean(d.active);chatButtons();if(!preferenceSynced&&!chatSending&&!chatBusy)syncChatPrefs().catch(()=>{});pinConfirm=Boolean(d.ec11_available);
   const terminal=d.terminal||{},hw=terminal.hardware||{};
-  expandedKeys=hw.keys===true;matrixKeys=hw.matrix===true;
+  expandedKeys=hw.keys===true;matrixKeys=hw.matrix===true;picOnline=hw.pic_online===true||expandedKeys;
   const menu=E('panel-menu'),menuFocus=terminal.menu_focus;
   menu.hidden=!matrixKeys||terminal.page!=='home'||!Number.isInteger(menuFocus)||menuFocus<0||menuFocus>=3||Boolean(terminal.selection);
   menu.dataset.empty=String(menu.hidden);
@@ -274,8 +275,9 @@ async function poll(){
   E('terminal-notice').textContent=hw.key_overflow?'按键输入过快，请重新操作':terminal.notice||(armed?'实体按键已绑定':'初次需要连接实体按键');
   for(const el of document.querySelectorAll('.keycap'))el.dataset.last=String(typeof terminal.last_key==='string'&&terminal.last_key.startsWith(el.dataset.k));
   E('board-gps').textContent='板载 GPS：'+({fixed:'已定位 · 优先使用',acquiring:'模块在线 · 等待卫星定位',no_data:'未收到可用卫星报文',uart_error:'串口未启动',offline:'暂未收到板端状态'}[d.gnss]||'等待设备状态');
-  E('connection').textContent=armed?(expandedKeys?'实体控制在线':'K1 已绑定'):'屏幕在线 / 未绑定';
-  E('bind').hidden=armed;E('bind').disabled=binding;
+  E('connection').textContent=armed?(picOnline?'实体控制在线':'屏幕已绑定 / 按键待连接'):'屏幕在线 / 未绑定';
+  E('bind').hidden=armed&&picOnline;E('bind').disabled=binding||chatBusy;
+  E('bind').textContent=armed?'重新连接按键':'连接按键';
   E('hw-tip').textContent=expandedKeys?(pinConfirm?'EC11 确认 · K4长按结束':'K4 长按结束'):'旧版：K1 长按';
   if(!d.active&&!armed&&!binding){E('status').textContent='连接实体按键';E('hint').textContent='初次连接点一次；之后看屏幕、按板子。';stage='ready';}
   else if(armed&&['ready','done','pick'].includes(stage))setStage(stage);
@@ -289,7 +291,7 @@ async function poll(){
 }
 const dayDelay=()=>document.hidden?1400:400;
 E('bind').onclick=async()=>{binding=true;E('bind').disabled=true;error('');try{await api('dialog-screen-arm',{});setStage('ready');}catch(x){error(x.message);}finally{binding=false;E('bind').disabled=false;}};
-E('bind-copy').onclick=()=>E('bind').click();
+E('bind-copy').onclick=()=>{if(!binding&&!chatBusy)E('bind').click();};
 E('touch-record').onclick=async()=>{try{const r=await api('dialog-screen-record',{});E('terminal-notice').textContent=r.message;}catch(x){error(x.message);}};
 for(const el of document.querySelectorAll('[data-fallback]'))el.onclick=async()=>{
  try{const d=await api('dialog-screen-page',{page:el.dataset.fallback});currentPage=d.page;renderTerminal();}

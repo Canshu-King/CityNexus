@@ -8,6 +8,7 @@ import re
 import secrets
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 ROOT = "/edgeguide-wallet/"
 SCREEN = ROOT + "screen"
@@ -82,6 +83,12 @@ def make_handler(bind, port, phone, token):
                 raw = q.read(1_500_001)
                 if len(raw) > 1_500_000:
                     return self.packet(502, b'{"error":"Screen response too large"}')
+                if self.command=="GET" and self.path==SCREEN and q.status==200:
+                    # Keep the wallet session and server-side feature markers while allowing
+                    # the on-disk replacement display to be refreshed independently.
+                    template=Path(__file__).with_name("screen.html").read_bytes()
+                    markers=re.findall(br'<meta name="edgeguide-(?:bilingual-demo|k1-toggle|asr-language)" content="(?:enabled|auto)">',raw)
+                    raw=template.replace(b'</head>',b''.join(markers)+b'</head>',1)
                 cookie = q.getheader("Set-Cookie", "")
                 headers = (("Set-Cookie", cookie),) if re.match(r"^edgeguide_sid=[A-Za-z0-9_-]{32};", cookie) else ()
                 return self.packet(q.status, raw, q.getheader("Content-Type", "application/json"), headers)
