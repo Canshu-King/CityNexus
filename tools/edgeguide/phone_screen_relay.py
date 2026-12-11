@@ -3,6 +3,7 @@ import argparse
 import hmac
 import http.client
 import ipaddress
+import os
 import re
 import secrets
 from http.cookies import SimpleCookie
@@ -48,7 +49,7 @@ def make_handler(bind, port, phone, token):
                 return self.packet(403, b'{"error":"Private replacement screen"}')
             if self.command == "GET" and self.path.startswith("/open/") and hmac.compare_digest(self.path[6:], token):
                 return self.packet(303, b"", headers=(("Location", SCREEN),
-                    ("Set-Cookie", f"{SESSION}={token}; Path=/; Max-Age=14400; HttpOnly; SameSite=Strict")))
+                    ("Set-Cookie", f"{SESSION}={token}; Path=/; Max-Age=14400; HttpOnly; SameSite=Lax")))
             c = SimpleCookie()
             try:
                 c.load(self.headers.get("Cookie", ""))
@@ -99,7 +100,8 @@ def main():
     a = p.parse_args()
     if ipaddress.IPv4Address(a.phone) not in ipaddress.IPv4Network(a.bind + "/24", strict=False) or a.bind == a.phone:
         p.error("Use the phone address from the same private hotspot")
-    token = secrets.token_urlsafe(24)
+    token = os.environ.get("EDGEGUIDE_PHONE_ACCESS_TOKEN") or secrets.token_urlsafe(24)
+    if not RE.fullmatch(token):p.error("Invalid private link token")
     with ThreadingHTTPServer((a.bind, a.port), make_handler(a.bind, a.port, a.phone, token)) as server:
         print(f"http://{a.bind}:{a.port}/open/{token}", flush=True)
         server.serve_forever()
