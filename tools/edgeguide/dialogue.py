@@ -934,8 +934,12 @@ class Dialogue:
             if result and self.valid(d,g):
                 if isinstance(result,dict):
                     english=result.get('speech_en') if getattr(self,'speak_english',None) else None
-                    answer=result['answer']+(("\nEnglish: "+english) if english else "")
-                    self.emit(d,g,'ASSISTANT_TEXT',message=answer,final=True,**({'replay_text':result['speech']} if english else {}))
+                    english_display=result.get('answer_en') if getattr(self,'speak_english',None) else None
+                    display=english_display or english
+                    answer=result['answer']+(("\nEnglish: "+display) if display else "")
+                    extras={'replay_text':result['speech']} if display else {}
+                    if english_display:extras.update(answer_zh=result['answer'],answer_en=english_display)
+                    self.emit(d,g,'ASSISTANT_TEXT',message=answer,final=True,**extras)
                     if source!=CHAT_SOURCE and self.speak and not d['muted']:
                         # Full answer on screen; short independent speech segments preserve the existing 8s board format.
                         speech=result['speech']

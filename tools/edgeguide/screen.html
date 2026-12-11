@@ -11,7 +11,7 @@ h2{font-size:1rem;margin:0 0 .4rem}.summary{justify-content:flex-start;align-ite
 #chat summary{cursor:pointer;min-height:44px;font-weight:800;padding:.5rem 0}.chat-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.chat-actions button{margin:0}.chat-actions button.secondary{background:transparent;color:var(--mint);border:1px solid var(--edge)}#chat-log{max-height:22rem;overflow-y:auto;list-style:none;padding:0;margin:0 0 .5rem}.chat-line small{display:block;font-weight:750}.chat-body{white-space:pre-wrap;overflow-wrap:anywhere}.chat-line[data-role=user]{border-left:3px solid var(--mint);padding-left:.65rem}#chat-form{display:grid;gap:8px}#chat-input,#travel-mode{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--edge);padding:8px;min-height:44px;max-width:100%}#chat-controls label{display:flex;align-items:center;gap:8px;min-height:40px}#chat-controls input{width:19px;height:19px}.chat-note{font-size:.83rem;margin:.38rem 0!important;color:var(--sub)}#deepseek-thought{margin-top:10px;border-top:1px solid var(--edge);padding-top:.5rem}#deepseek-thought pre{white-space:pre-wrap;word-break:break-word;max-height:15rem;overflow:auto;font:inherit;font-size:.87rem;margin:.25rem 0}
 
 /* R4.7: quiet instrument panel, actual evidence cards, no decorative telemetry. */
-.agent-panel{border-top:4px solid var(--mint);display:grid;gap:12px}.agent-panel h2{margin:0;font-size:1.2rem}.agent-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.agent-step{font-size:.78rem;font-weight:750;color:var(--mint);font-variant-numeric:tabular-nums}.agent-card{padding:12px 0;border-top:1px dashed var(--edge);display:grid;gap:6px}.agent-card strong{font-size:1.08rem}.agent-metrics{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}.agent-big{font-size:1.75rem;font-weight:800;color:var(--mint);font-variant-numeric:tabular-nums}.agent-sub{font-size:.85rem;color:var(--sub)}.agent-outcome{font-size:.78rem;font-weight:750;color:var(--mint)}.agent-outcome[data-state="no"]{color:var(--amber)}.agent-body{white-space:pre-wrap;overflow-wrap:anywhere}#said{white-space:pre-wrap}#agent-context{font-size:.78rem;color:var(--sub)}
+.agent-panel{border-top:4px solid var(--mint);display:grid;gap:12px}.agent-panel h2{margin:0;font-size:1.2rem}.agent-head{display:flex;justify-content:space-between;align-items:center;gap:10px}.agent-step{font-size:.78rem;font-weight:750;color:var(--mint);font-variant-numeric:tabular-nums}.agent-card{padding:12px 0;border-top:1px dashed var(--edge);display:grid;gap:6px}.agent-card strong{font-size:1.08rem}.agent-metrics{display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}.agent-big{font-size:1.75rem;font-weight:800;color:var(--mint);font-variant-numeric:tabular-nums}.agent-sub{font-size:.85rem;color:var(--sub)}.agent-outcome{font-size:.78rem;font-weight:750;color:var(--mint)}.agent-outcome[data-state="no"]{color:var(--amber)}.agent-body{white-space:pre-wrap;overflow-wrap:anywhere}#said{white-space:pre-wrap}#english-block{border-top:1px dashed var(--edge);padding-top:.7rem}#english-block h3{font-size:.83rem;color:var(--sub);margin:0}#said-en{white-space:pre-wrap;overflow-wrap:anywhere;margin:.35rem 0;font-size:1rem;line-height:1.55}#agent-context{font-size:.78rem;color:var(--sub)}
 @media(max-width:370px){.agent-metrics{gap:8px}.agent-big{font-size:1.5rem}}
 
 /* R4.8: hardware-first pocket instrument, not an ordinary phone app. */
@@ -36,7 +36,7 @@ main{max-width:46rem;height:100dvh;min-height:0;padding:0;gap:0;overflow:hidden;
 <section class="panel" id="route-empty" data-page="route"><p class="empty">还没有路线。按 K1 说出目的地。</p></section><section class="panel" id="route" data-page="route" hidden><div class="tag">本轮路线</div><div class="summary"><strong id="destination"></strong><strong id="route-time"></strong></div><p class="desc" id="route-detail"></p><ol id="steps"></ol></section>
 <section class="panel agent-panel" id="agent-panel" data-page="route" hidden><div class="agent-head"><h2>小路的方案</h2><span id="agent-step" class="agent-step"></span></div><p class="agent-sub" id="agent-summary"></p><div id="agent-cards"></div></section>
 <section class="panel" id="choices" hidden><h2>确认地点</h2><p id="choice-hint" class="desc"></p><p id="choice-controls" class="desc"></p><ol id="choice-list"></ol></section>
-<section class="panel" id="reply" data-page="home" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p></section>
+<section class="panel" id="reply" data-page="home" hidden><h2>本轮字幕</h2><p class="last-user" id="heard"></p><p id="said" aria-live="polite"></p><div id="english-block" hidden><h3>English</h3><p id="said-en" lang="en"></p></div></section>
 <section id="panel-menu" data-empty="true" class="panel" data-page="home" aria-label="实体键盘菜单" hidden><strong>主菜单</strong><ol><li data-menu>问小路</li><li data-menu>看路线</li><li data-menu>设备状态</li></ol><p>2 / 8 选择 · 5 确认</p></section><details class="panel" id="chat" data-page="home"><summary>打开聊天</summary><p class="chat-note">打字与板载语音共享同一个 Agent、近期上下文和任务。可以直接说「附近找个地方玩，五点前回来」，或「那换坐地铁呢」。</p>
 <ol id="chat-log" role="log" aria-live="polite"></ol><form id="chat-form"><label class="chat-note" for="chat-input">问小路</label><input id="chat-input" type="text" autocomplete="off" enterkeyhint="send" placeholder="例如：从当前位置去津湾广场" minlength="2" maxlength="500" required><div class="chat-actions"><button id="chat-send" type="submit" disabled>发送</button><button id="chat-end" class="secondary" type="button" disabled>结束本轮</button></div></form>
 <p id="chat-status" role="status" class="chat-note"></p><details id="chat-controls"><summary>聊天记录与偏好</summary>
@@ -75,7 +75,7 @@ function chatEvent(x){
  if(!x.turn||x.seq<=lastChatSeq||x.progress||!['USER_TRANSCRIPT','ASSISTANT_TEXT'].includes(x.kind)||typeof x.message!=='string')return;
  const id=session+':'+x.seq;
  if(chatRows.some(row=>row.id===id))return;
- chatRows.push({id,role:x.kind==='USER_TRANSCRIPT'?'user':'assistant',text:x.message.slice(0,500)});
+ chatRows.push({id,role:x.kind==='USER_TRANSCRIPT'?'user':'assistant',text:x.message.slice(0,3300)});
  if(chatRows.length>80)chatRows.shift();
  if(saveChat)storeChat();renderChat();
 }
@@ -171,7 +171,7 @@ function setStage(next){
 function clean(){
  resetAgentCards();E('journey-copy').textContent='还没有读取已授权的行程。';E('journey-meta').textContent='按 K3 查询下一站与最迟出发时间。';
  for(const id of ['route','choices','reply'])E(id).hidden=true;
- for(const id of ['heard','said','destination','route-time','route-detail'])E(id).textContent='';
+ for(const id of ['heard','said','said-en','destination','route-time','route-detail'])E(id).textContent='';E('english-block').hidden=true;
  E('steps').replaceChildren();E('choice-list').replaceChildren();choices=[];selected=-1;error('');
 }
 function list(id,rows){E(id).replaceChildren(...rows.map((s,i)=>{const n=document.createElement('li');n.textContent=s;if(id==='choice-list'&&i===selected)n.setAttribute('aria-current','true');return n;}));}
@@ -226,8 +226,8 @@ function event(x){
  else if(kind==='RECORDING'&&k1Toggle&&x.message.includes('K1')){setStage('manual');}
  else if(kind==='LISTENING'||kind==='RECORDING'){setStage(choices.length?'pick':kind==='LISTENING'&&k1Toggle?'ready':'listen');}
  else if(['AGENT_WORKING','TRANSCRIBING','TOOL_STARTED'].includes(kind)){setStage('working');}
- else if(kind==='USER_TRANSCRIPT'){E('heard').textContent='你：'+x.message;E('said').textContent='';E('reply').hidden=false;}
- else if(kind==='ASSISTANT_TEXT'){E('said').textContent='小路：'+x.message;E('reply').hidden=false;}
+ else if(kind==='USER_TRANSCRIPT'){E('heard').textContent='你：'+x.message;E('said').textContent='';E('said-en').textContent='';E('english-block').hidden=true;E('reply').hidden=false;}
+ else if(kind==='ASSISTANT_TEXT'){E('said').textContent='小路：'+(x.answer_zh||x.message);E('said-en').textContent=x.answer_en||'';E('english-block').hidden=!x.answer_en;E('reply').hidden=false;}
  else if(kind==='SPEAKING'){setStage(choices.length?'pick':'talk');}
  else if(kind==='IDLE'){choices=[];E('choices').hidden=true;setStage('done');}
  else if(kind==='ERROR'||kind==='AUDIO_UNAVAILABLE'){error(x.message);}
