@@ -355,7 +355,7 @@ def setup_dialogue():
                     if not result:return None
                 return {**result,'tts':Clip(clips[-1],'windows','Microsoft Zira Desktop').info()} if result else None
     d=Dialogue(lookup=lambda q,o:remember(asyncio.run(search(q)),o),plan=route,model=parse_intent,
-        speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL')),
+        speak=speak,stt=OfflineASR(os.environ.get('EDGEGUIDE_STT_MODEL'), language=os.environ.get('EDGEGUIDE_ASR_LANGUAGE','zh')),
         compass=device.compass if device else None,
         device_listen=device.record if device else None,
         arm_device=device.arm if device and os.environ.get("EDGEGUIDE_R41_NEW_PIC")=="1" else None,
@@ -391,6 +391,8 @@ def voice_page(name):
         data=data.replace(b'</head>',b'<meta name="edgeguide-bilingual-demo" content="enabled"></head>',1)
     if getattr(dialogue,'device_toggle',None):
         data=data.replace(b'</head>',b'<meta name="edgeguide-k1-toggle" content="enabled"></head>',1)
+    if getattr(dialogue.stt,'language','zh')=='auto':
+        data=data.replace(b'</head>',b'<meta name="edgeguide-asr-language" content="auto"></head>',1)
     return data
 dialog_html=voice_page('dialogue.html')
 screen_html=voice_page('screen.html')

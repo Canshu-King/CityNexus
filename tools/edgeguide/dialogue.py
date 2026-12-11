@@ -107,8 +107,10 @@ def speech_intent(query, model, previous):
     return model({'query':query,'waiting_for':previous.get('waiting')})
 
 class OfflineASR:
-    def __init__(self, model_dir):
+    def __init__(self, model_dir, *, language="zh"):
         self.dir=Path(model_dir) if model_dir else None
+        if language not in ("zh","auto"):raise ValueError("Unsupported ASR language mode")
+        self.language=language
         self.rec=None
         self.vosk=None
         self.lock=threading.Lock()
@@ -128,7 +130,7 @@ class OfflineASR:
                 import sherpa_onnx
                 self.rec=sherpa_onnx.OfflineRecognizer.from_sense_voice(
                     model=str(self.dir/'model.int8.onnx'),tokens=str(self.dir/'tokens.txt'),
-                    language='zh',use_itn=True,num_threads=2,debug=False)
+                    language=self.language,use_itn=True,num_threads=2,debug=False)
 
     def __call__(self, samples, rate=16000):
         if not 4000<=len(samples)<=16000*12 or not 8000<=rate<=48000:
@@ -164,7 +166,7 @@ class OfflineASR:
             if self.rec is None:
                 self.rec=sherpa_onnx.OfflineRecognizer.from_sense_voice(
                     model=str(self.dir/'model.int8.onnx'),tokens=str(self.dir/'tokens.txt'),
-                    language='zh',use_itn=True,num_threads=2,debug=False)
+                    language=self.language,use_itn=True,num_threads=2,debug=False)
             stream=self.rec.create_stream()
             stream.accept_waveform(rate,a)
             self.rec.decode_stream(stream)

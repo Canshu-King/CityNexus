@@ -13,6 +13,7 @@
  [switch]$NewPic,
  [switch]$Quiet,
  [switch]$BilingualDemo,
+ [switch]$AutoSpeechLanguage,
  [switch]$K1Toggle,
  [switch]$NoBoard,
  [switch]$ShowScreen,
@@ -40,6 +41,7 @@ if(Get-NetTCPConnection -State Listen -LocalPort 8769 -ErrorAction SilentlyConti
  $activeBilingual=$p.Content -match 'name="edgeguide-bilingual-demo" content="enabled"'
  if($activeBilingual -ne [bool]$BilingualDemo){throw 'Running wallet uses a different bilingual mode. Stop only the verified existing wallet and restart with the intended flag.'}
  if(($p.Content -match 'name="edgeguide-k1-toggle" content="enabled"') -ne [bool]$K1Toggle){throw 'Running wallet uses a different K1 recording mode.'}
+ if(($p.Content -match 'name="edgeguide-asr-language" content="auto"') -ne [bool]$AutoSpeechLanguage){throw 'Running wallet uses a different speech recognition language.'}
  if($env:EDGEGUIDE_MAP_PROVIDER){
   try{$map=Invoke-RestMethod 'http://127.0.0.1:8769/edgeguide-wallet/map-info' -TimeoutSec 3}catch{throw 'Existing wallet does not expose map configuration; stop the verified old process before restarting.'}
   if($map.mode -ne $env:EDGEGUIDE_MAP_PROVIDER -or ($map.mode -eq 'amap' -and $map.city -ne $env:EDGEGUIDE_AMAP_CITY)){throw 'Running wallet uses different map settings; stop the verified old process and restart.'}
@@ -77,6 +79,8 @@ if(!$SpeechModel){
  if(!(Test-Path (Join-Path $SpeechModel 'model.int8.onnx'))){$SpeechModel=Join-Path $state 'vosk-model-small-cn-0.22'}
 }
 $env:EDGEGUIDE_STT_MODEL=if((Test-Path (Join-Path $SpeechModel 'model.int8.onnx')) -or (Test-Path (Join-Path $SpeechModel 'am\final.mdl'))){$SpeechModel}else{''}
+if($AutoSpeechLanguage -and (!(Test-Path (Join-Path $SpeechModel 'model.int8.onnx')) -or (Test-Path (Join-Path $SpeechModel 'am\final.mdl')))){throw 'AutoSpeechLanguage requires the multilingual SenseVoice model.'}
+$env:EDGEGUIDE_ASR_LANGUAGE=if($AutoSpeechLanguage){'auto'}else{'zh'}
 $env:EDGEGUIDE_VOSK_DEPS=Join-Path $state 'vosk-deps'
 if($IdfPython -and !$NoBoard){
  $serialPath=& $IdfPython -c "from pathlib import Path; import serial; print(Path(serial.__file__).resolve().parent.parent.as_posix())"
@@ -91,7 +95,7 @@ for($i=0;$i -lt 20;$i++){
  if($job.HasExited){break}
  try{
   $page=Invoke-WebRequest $url -TimeoutSec 2
-  if($page.StatusCode -eq 200 -and (($page.Content -match 'name="edgeguide-bilingual-demo" content="enabled"') -eq [bool]$BilingualDemo) -and (($page.Content -match 'name="edgeguide-k1-toggle" content="enabled"') -eq [bool]$K1Toggle)){$ready=$true;break}
+  if($page.StatusCode -eq 200 -and (($page.Content -match 'name="edgeguide-bilingual-demo" content="enabled"') -eq [bool]$BilingualDemo) -and (($page.Content -match 'name="edgeguide-k1-toggle" content="enabled"') -eq [bool]$K1Toggle) -and (($page.Content -match 'name="edgeguide-asr-language" content="auto"') -eq [bool]$AutoSpeechLanguage)){$ready=$true;break}
  }catch{}
  Start-Sleep -Milliseconds 350
 }
